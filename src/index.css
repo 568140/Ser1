@@ -63,17 +63,25 @@ body,
   box-shadow: 0 1px 0.5px rgba(11, 20, 26, 0.25);
 }
 
-/* Smooth tactile key press */
+/* Light, instant, natural calculator key feel (no 300ms tap delay) */
 .calc-key {
-  transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1),
-    background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
-    color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
   user-select: none;
+  cursor: pointer;
+  transition: transform 55ms ease-out,
+    filter 65ms ease-out,
+    background-color 65ms ease-out;
+  will-change: transform;
 }
 
-.calc-key:active {
-  transform: scale(0.95);
+.calc-key:active,
+.calc-key[data-pressed='true'] {
+  transform: scale(0.975);
+  filter: brightness(1.16);
+  transition-duration: 0ms;
 }
 
 @keyframes view-fade-in {

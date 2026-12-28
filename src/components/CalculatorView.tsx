@@ -18,6 +18,54 @@ function toDisplayOp(key: string): string {
   return key;
 }
 
+interface CalcKeyProps {
+  onPress: () => void;
+  className: string;
+  ariaLabel?: string;
+  children: React.ReactNode;
+}
+
+/**
+ * Triggers immediately on pointerdown (touchstart/mousedown) for natural,
+ * instant mobile calculator response without waiting for finger lift or
+ * double-tap zoom delays, while preserving keyboard activation via click.
+ */
+const CalcKey: React.FC<CalcKeyProps> = ({ onPress, className, ariaLabel, children }) => {
+  const [pressed, setPressed] = useState(false);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    setPressed(true);
+    onPress();
+  };
+
+  const handleRelease = () => {
+    setPressed(false);
+  };
+
+  const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    // Pointer taps already executed on pointerdown; only run click for keyboard activation
+    if (e.detail !== 0) return;
+    onPress();
+  };
+
+  return (
+    <button
+      type="button"
+      data-pressed={pressed ? 'true' : undefined}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handleRelease}
+      onPointerCancel={handleRelease}
+      onPointerLeave={handleRelease}
+      onClick={handleClick}
+      aria-label={ariaLabel}
+      className={className}
+    >
+      {children}
+    </button>
+  );
+};
+
 export const CalculatorView: React.FC<CalculatorViewProps> = ({
   triggerMode,
   onAttemptUnlock,
@@ -253,7 +301,7 @@ export const CalculatorView: React.FC<CalculatorViewProps> = ({
             type="button"
             onClick={() => setHistoryOpen((prev) => !prev)}
             aria-label="سجل العمليات"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#8E96A4] transition-colors hover:bg-white/[0.06] hover:text-[#F2F4F7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
+            className="flex h-10 w-10 touch-manipulation items-center justify-center rounded-xl text-[#8E96A4] transition-colors hover:bg-white/[0.06] hover:text-[#F2F4F7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
           >
             {historyOpen ? <X className="h-[18px] w-[18px]" /> : <History className="h-[18px] w-[18px]" />}
           </button>
@@ -283,121 +331,107 @@ export const CalculatorView: React.FC<CalculatorViewProps> = ({
         {/* Keypad */}
         <div
           dir="ltr"
-          className="grid grid-cols-4 gap-3 p-5 pb-7 sm:gap-3 sm:p-6"
+          className="grid grid-cols-4 gap-3 p-5 pb-7 select-none touch-manipulation sm:gap-3 sm:p-6"
         >
-          <button
-            type="button"
-            onClick={handleClearAll}
+          <CalcKey
+            onPress={handleClearAll}
             className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#252A32] text-lg font-medium text-[#E07A2F] hover:bg-[#2E343E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
           >
             AC
-          </button>
-          <button
-            type="button"
-            onClick={handleBackspace}
-            aria-label="حذف"
+          </CalcKey>
+          <CalcKey
+            onPress={handleBackspace}
+            ariaLabel="حذف"
             className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#252A32] text-[#F2F4F7] hover:bg-[#2E343E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
           >
             <Delete className="h-5 w-5" />
-          </button>
-          <button
-            type="button"
-            onClick={handlePercent}
+          </CalcKey>
+          <CalcKey
+            onPress={handlePercent}
             className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#252A32] font-mono text-xl font-medium text-[#F2F4F7] hover:bg-[#2E343E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
           >
             %
-          </button>
-          <button
-            type="button"
-            onClick={() => handleOperator('÷')}
+          </CalcKey>
+          <CalcKey
+            onPress={() => handleOperator('÷')}
             className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#2B221D] font-mono text-2xl font-medium text-[#F3A161] hover:bg-[#3A2C24] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
           >
             ÷
-          </button>
+          </CalcKey>
 
           {['7', '8', '9'].map((digit) => (
-            <button
+            <CalcKey
               key={digit}
-              type="button"
-              onClick={() => handleDigit(digit)}
+              onPress={() => handleDigit(digit)}
               className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-2xl font-medium text-[#F2F4F7] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F] tabular-nums"
             >
               {digit}
-            </button>
+            </CalcKey>
           ))}
-          <button
-            type="button"
-            onClick={() => handleOperator('×')}
+          <CalcKey
+            onPress={() => handleOperator('×')}
             className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#2B221D] font-mono text-2xl font-medium text-[#F3A161] hover:bg-[#3A2C24] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
           >
             ×
-          </button>
+          </CalcKey>
 
           {['4', '5', '6'].map((digit) => (
-            <button
+            <CalcKey
               key={digit}
-              type="button"
-              onClick={() => handleDigit(digit)}
+              onPress={() => handleDigit(digit)}
               className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-2xl font-medium text-[#F2F4F7] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F] tabular-nums"
             >
               {digit}
-            </button>
+            </CalcKey>
           ))}
-          <button
-            type="button"
-            onClick={() => handleOperator('−')}
+          <CalcKey
+            onPress={() => handleOperator('−')}
             className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#2B221D] font-mono text-2xl font-medium text-[#F3A161] hover:bg-[#3A2C24] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
           >
             −
-          </button>
+          </CalcKey>
 
           {['1', '2', '3'].map((digit) => (
-            <button
+            <CalcKey
               key={digit}
-              type="button"
-              onClick={() => handleDigit(digit)}
+              onPress={() => handleDigit(digit)}
               className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-2xl font-medium text-[#F2F4F7] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F] tabular-nums"
             >
               {digit}
-            </button>
+            </CalcKey>
           ))}
-          <button
-            type="button"
-            onClick={() => handleOperator('+')}
+          <CalcKey
+            onPress={() => handleOperator('+')}
             className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#2B221D] font-mono text-2xl font-medium text-[#F3A161] hover:bg-[#3A2C24] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
           >
             +
-          </button>
+          </CalcKey>
 
-          <button
-            type="button"
-            onClick={handleToggleSign}
+          <CalcKey
+            onPress={handleToggleSign}
             className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-xl font-medium text-[#C5CCD6] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
           >
             ±
-          </button>
-          <button
-            type="button"
-            onClick={() => handleDigit('0')}
+          </CalcKey>
+          <CalcKey
+            onPress={() => handleDigit('0')}
             className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-2xl font-medium text-[#F2F4F7] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F] tabular-nums"
           >
             0
-          </button>
-          <button
-            type="button"
-            onClick={handleDecimal}
+          </CalcKey>
+          <CalcKey
+            onPress={handleDecimal}
             className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-2xl font-medium text-[#F2F4F7] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
           >
             .
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleEquals()}
-            aria-label="يساوي"
+          </CalcKey>
+          <CalcKey
+            onPress={() => void handleEquals()}
+            ariaLabel="يساوي"
             className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#E07A2F] font-mono text-2xl font-semibold text-[#0F1114] hover:bg-[#EE893F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           >
             =
-          </button>
+          </CalcKey>
         </div>
 
         {/* History Overlay Panel (strictly real math entries) */}
