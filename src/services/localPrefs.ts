@@ -18,7 +18,10 @@ import type {
   UnregisteredPhoneContact,
 } from '../types/appTypes';
 
+import firebaseConfig from '../../firebase-applet-config.json';
+
 const PREFS_STORAGE_KEY = 'calc_display_prefs_v1';
+const ACTIVE_DB_MARKER_KEY = 'calc_firestore_db_id_v1';
 const UI_SETTINGS_KEY = 'calc_ui_prefs_v1';
 const HISTORY_STORAGE_KEY = 'calc_math_log_v1';
 const CONTACTS_STORAGE_KEY = 'calc_book_cache_v1';
@@ -408,7 +411,51 @@ export function saveLastPreview(
   return map;
 }
 
+let dbNamespaceChecked = false;
+
+function ensureDatabaseScopedPrefs(): void {
+  if (dbNamespaceChecked) return;
+  dbNamespaceChecked = true;
+  if (typeof localStorage === 'undefined') return;
+  const currentDbId = (firebaseConfig.firestoreDatabaseId || firebaseConfig.projectId || 'default').trim();
+  try {
+    const prevDbId = localStorage.getItem(ACTIVE_DB_MARKER_KEY);
+    if (prevDbId === currentDbId) return;
+
+    // Database switched: clear old active account binding & account-scoped keys
+    // so cached accounts/chats from a previous Firestore database are never shown.
+    const rawPrefs = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (rawPrefs) {
+      try {
+        const parsed = JSON.parse(rawPrefs) as Partial<LocalCalculatorPrefs>;
+        delete parsed.activePhoneNumber;
+        delete parsed.activePhoneHash;
+        delete parsed.activeDisplayName;
+        localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(parsed));
+      } catch {
+        localStorage.removeItem(PREFS_STORAGE_KEY);
+      }
+    }
+
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(ACCOUNT_KEY_PREFIX)) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+
+    localStorage.setItem(ACTIVE_DB_MARKER_KEY, currentDbId);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 export function readLocalPrefs(): LocalCalculatorPrefs {
+  ensureDatabaseScopedPrefs();
   try {
     const raw = localStorage.getItem(PREFS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_PREFS };

@@ -282,11 +282,19 @@ function VaultApp() {
         const remoteDoc = await fetchPhoneAccountByHash(phoneHash);
         if (cancelled) return;
         if (!remoteDoc) {
-          if (!localDoc) {
-            setIdentity(null);
-            setAccountDoc(null);
-            setPrivateKey(null);
-          }
+          setIdentity(null);
+          setAccountDoc(null);
+          setPrivateKey(null);
+          setConversations([]);
+          conversationsSyncedRef.current = false;
+          setConversationsSynced(false);
+          setNeedsUnlockCodeForPhone(null);
+          persistPrefs({
+            ...readLocalPrefs(),
+            activePhoneNumber: undefined,
+            activePhoneHash: undefined,
+            activeDisplayName: undefined,
+          });
           return;
         }
 
