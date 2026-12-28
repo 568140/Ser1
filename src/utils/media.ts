@@ -1,3 +1,6 @@
+import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { APP_LIMITS } from '../types/appTypes';
 
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
@@ -9,9 +12,130 @@ export function formatMediaDuration(totalSeconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-export async function blobToBase64(blob: Blob): Promise<string> {
-  const buffer = await blob.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 ب';
+  if (bytes < 1024) return `${Math.round(bytes)} ب`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} ك.ب`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} م.ب`;
+}
+
+export function sanitizeFileName(raw: string): string {
+  const cleaned = raw
+    .replace(/[\\/:*?"<>|\u0000-\u001F]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const safe = cleaned || 'document';
+  if (safe.length <= APP_LIMITS.maxFileNameLength) return safe;
+  const dotIdx = safe.lastIndexOf('.');
+  if (dotIdx > 0 && safe.length - dotIdx <= 12) {
+    const ext = safe.slice(dotIdx);
+    return `${safe.slice(0, APP_LIMITS.maxFileNameLength - ext.length)}${ext}`;
+  }
+  return safe.slice(0, APP_LIMITS.maxFileNameLength);
+}
+
+export function getFileExtension(fileName?: string, mime?: string): string {
+  if (fileName) {
+    const dot = fileName.lastIndexOf('.');
+    if (dot >= 0 && dot < fileName.length - 1) {
+      const ext = fileName.slice(dot + 1).replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+      if (ext && ext.length <= 8) return ext;
+    }
+  }
+  const m = (mime || '').toLowerCase();
+  if (m.includes('pdf')) return 'pdf';
+  if (m.includes('webp')) return 'webp';
+  if (m.includes('png')) return 'png';
+  if (m.includes('jpeg') || m.includes('jpg')) return 'jpg';
+  if (m.includes('gif')) return 'gif';
+  if (m.includes('webm')) return 'webm';
+  if (m.includes('mp4')) return 'mp4';
+  if (m.includes('ogg')) return 'ogg';
+  if (m.includes('mpeg') || m.includes('mp3')) return 'mp3';
+  if (m.includes('wordprocessingml') || m.includes('msword')) return 'docx';
+  if (m.includes('spreadsheetml') || m.includes('excel')) return 'xlsx';
+  if (m.includes('presentationml') || m.includes('powerpoint')) return 'pptx';
+  if (m.includes('zip')) return 'zip';
+  if (m.includes('json')) return 'json';
+  if (m.includes('csv')) return 'csv';
+  if (m.includes('text/plain')) return 'txt';
+  return 'bin';
+}
+
+export function inferDownloadFileName(
+  msgType: 'image' | 'video' | 'audio' | 'file',
+  mime: string,
+  fileName?: string,
+  createdAtMs?: number,
+): string {
+  if (msgType === 'file' && fileName) return sanitizeFileName(fileName);
+  const ext = getFileExtension(fileName, mime);
+  const stamp = createdAtMs ? new Date(createdAtMs).toISOString().slice(0, 10) : 'file';
+  if (msgType === 'image') return `image_${stamp}.${ext}`;
+  if (msgType === 'video') return `video_${stamp}.${ext}`;
+  if (msgType === 'audio') return `voice_${stamp}.${ext}`;
+  return `document_${stamp}.${ext}`;
+}
+
+export function triggerBrowserDownload(url: string, fileName: string): void {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = sanitizeFileName(fileName);
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
+/**
+ * Saves or shares a media/document file seamlessly across Web and Capacitor Android APK.
+ * On Android WebView, plain <a download> on blob URLs is often ignored, so we write to
+ * app cache via Capacitor Filesystem and open the native Android share/save sheet.
+ */
+export async function saveMediaFile(
+  source: { url?: string; base64?: string; mime?: string },
+  fileName: string,
+): Promise<void> {
+  const safeName = sanitizeFileName(fileName);
+
+  if (Capacitor.isNativePlatform()) {
+    let base64Data = source.base64;
+    if (!base64Data && source.url) {
+      const resp = await fetch(source.url);
+      const blob = await resp.blob();
+      base64Data = await blobToBase64(blob);
+    }
+    if (!base64Data) {
+      throw new Error('تعذر تجهيز الملف للحفظ.');
+    }
+    const written = await Filesystem.writeFile({
+      path: safeName,
+      data: base64Data,
+      directory: Directory.Cache,
+      recursive: true,
+    });
+    await Share.share({
+      title: safeName,
+      url: written.uri,
+      dialogTitle: 'حفظ أو مشاركة الملف',
+    });
+    return;
+  }
+
+  if (source.url) {
+    triggerBrowserDownload(source.url, safeName);
+    return;
+  }
+  if (source.base64) {
+    const tempUrl = base64ToBlobUrl(source.base64, source.mime || 'application/octet-stream');
+    triggerBrowserDownload(tempUrl, safeName);
+    window.setTimeout(() => URL.revokeObjectURL(tempUrl), 60_000);
+    return;
+  }
+  throw new Error('تعذر تجهيز الملف للتحميل.');
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -21,13 +145,23 @@ export async function blobToBase64(blob: Blob): Promise<string> {
   return btoa(binary);
 }
 
-export function base64ToBlobUrl(base64: string, mime: string): string {
+export function base64ToBytes(base64: string): Uint8Array {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
   }
-  const blob = new Blob([bytes], { type: mime });
+  return bytes;
+}
+
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const buffer = await blob.arrayBuffer();
+  return bytesToBase64(new Uint8Array(buffer));
+}
+
+export function base64ToBlobUrl(base64: string, mime: string): string {
+  const bytes = base64ToBytes(base64);
+  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime || 'application/octet-stream' });
   return URL.createObjectURL(blob);
 }
 

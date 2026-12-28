@@ -116,7 +116,7 @@ service cloud.firestore {
         && data.lastMessageAt is timestamp
         && (!('lastPreviewCipher' in data) || isValidString(data.lastPreviewCipher, 0, 1024))
         && (!('lastPreviewIv' in data) || isValidString(data.lastPreviewIv, 0, 64))
-        && (!('lastMsgType' in data) || data.lastMsgType in ['text', 'image', 'audio', 'video'])
+        && (!('lastMsgType' in data) || data.lastMsgType in ['text', 'image', 'audio', 'video', 'file'])
         && (!('aLastReadAt' in data) || data.aLastReadAt is timestamp)
         && (!('bLastReadAt' in data) || data.bLastReadAt is timestamp)
         && (!('aTypingAt' in data) || data.aTypingAt is timestamp)
@@ -133,9 +133,21 @@ service cloud.firestore {
         && isValidPhoneHash(data.senderHash)
         && isValidString(data.ciphertext, 1, 750000)
         && isValidString(data.iv, 12, 64)
-        && data.msgType in ['text', 'image', 'audio', 'video']
+        && data.msgType in ['text', 'image', 'audio', 'video', 'file']
         && (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 2))
         && (!('editedAt' in data) || data.editedAt is timestamp)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMessageChunk(data, chunkId) {
+      return data.keys().hasAll(['id', 'index', 'senderHash', 'ciphertext', 'iv', 'createdAt'])
+        && data.keys().hasOnly(['id', 'index', 'senderHash', 'ciphertext', 'iv', 'createdAt'])
+        && data.id == chunkId
+        && isValidId(data.id)
+        && data.index is int && data.index >= 0 && data.index <= 13
+        && isValidPhoneHash(data.senderHash)
+        && isValidString(data.ciphertext, 1, 750000)
+        && isValidString(data.iv, 12, 64)
         && data.createdAt is timestamp;
     }
 
@@ -303,6 +315,20 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['ciphertext', 'iv', 'editedAt']))
           );
         allow delete: if isValidId(convId) && isValidId(messageId) && parentConvExists(convId);
+
+        // /conversations/{convId}/messages/{messageId}/chunks/{chunkId} — Encrypted document chunks
+        match /chunks/{chunkId} {
+          allow get: if isValidId(convId) && isValidId(messageId) && isValidId(chunkId) && parentConvExists(convId);
+          allow list: if isValidId(convId) && isValidId(messageId) && request.query.limit != null && request.query.limit <= 20 && parentConvExists(convId);
+          allow create: if isValidId(convId)
+            && isValidId(messageId)
+            && isValidId(chunkId)
+            && isValidMessageChunk(incoming(), chunkId)
+            && incoming().createdAt == request.time
+            && isMemberOfConv(convId, incoming().senderHash);
+          allow update: if false;
+          allow delete: if isValidId(convId) && isValidId(messageId) && isValidId(chunkId) && parentConvExists(convId);
+        }
       }
 
       // /conversations/{convId}/calls/{callId} — E2EE WebRTC signaling with strict state machine

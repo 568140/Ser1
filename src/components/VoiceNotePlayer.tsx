@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pause, Play } from 'lucide-react';
+import { Download, Pause, Play } from 'lucide-react';
 import { formatMediaDuration } from '../utils/media';
 
 interface VoiceNotePlayerProps {
   src: string;
   durationSec?: number;
   isMine: boolean;
+  onDownload?: () => void;
 }
 
 const SPEED_OPTIONS = [1, 1.5, 2] as const;
@@ -14,6 +15,7 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
   src,
   durationSec = 0,
   isMine,
+  onDownload,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -123,13 +125,26 @@ export const VoiceNotePlayer: React.FC<VoiceNotePlayerProps> = ({
           <span className="font-mono tabular-nums">
             {formatMediaDuration(playing || currentSec > 0 ? currentSec : totalSec)}
           </span>
-          <button
-            type="button"
-            onClick={cycleSpeed}
-            className="rounded-full bg-black/20 px-1.5 py-0.5 font-mono text-[10px] text-[#E9EDEF] transition-colors hover:bg-black/35"
-          >
-            {SPEED_OPTIONS[speedIdx]}×
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={cycleSpeed}
+              className="rounded-full bg-black/20 px-1.5 py-0.5 font-mono text-[10px] text-[#E9EDEF] transition-colors hover:bg-black/35"
+            >
+              {SPEED_OPTIONS[speedIdx]}×
+            </button>
+            {onDownload && (
+              <button
+                type="button"
+                onClick={onDownload}
+                title="تحميل التسجيل الصوتي"
+                aria-label="تحميل التسجيل الصوتي"
+                className="flex h-5 w-5 items-center justify-center rounded-full bg-black/20 text-[#E9EDEF] transition-colors hover:bg-black/40"
+              >
+                <Download className="h-3 w-3" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

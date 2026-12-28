@@ -21,6 +21,7 @@ import { hashPhoneNumber } from '../utils/phone';
 import {
   APP_LIMITS,
   type CipherMessage,
+  type MessageChunkDoc,
   type MessageType,
   type PhoneAccountDoc,
   type ThreadRecord,
@@ -379,6 +380,114 @@ export async function sendEncryptedMessage(params: {
   }
 }
 
+export async function sendChunkedFileMessage(params: {
+  convId: string;
+  senderHash: string;
+  metaCiphertext: string;
+  metaIv: string;
+  chunks: Array<{ ciphertext: string; iv: string }>;
+  lastPreviewCipher?: string;
+  lastPreviewIv?: string;
+  onProgress?: (done: number, total: number) => void;
+}): Promise<string> {
+  if (params.metaCiphertext.length < 1 || params.metaCiphertext.length > APP_LIMITS.maxCiphertextLength) {
+    throw new Error('حجم بيانات الملف يتجاوز الحد المسموح.');
+  }
+  if (params.chunks.length < 1 || params.chunks.length > APP_LIMITS.maxFileChunks) {
+    throw new Error('عدد أجزاء الملف يتجاوز الحد المسموح.');
+  }
+  const msgId = generateDocId('m');
+  const uploadedRefs: ReturnType<typeof doc>[] = [];
+  const total = params.chunks.length;
+
+  try {
+    for (let i = 0; i < total; i += 1) {
+      const chunk = params.chunks[i];
+      if (chunk.ciphertext.length < 1 || chunk.ciphertext.length > APP_LIMITS.maxCiphertextLength) {
+        throw new Error('أحد أجزاء الملف المشفّر يتجاوز الحد المسموح.');
+      }
+      const chunkId = `k_${String(i).padStart(3, '0')}`;
+      const chunkRef = doc(db, 'conversations', params.convId, 'messages', msgId, 'chunks', chunkId);
+      await setDoc(chunkRef, {
+        id: chunkId,
+        index: i,
+        senderHash: params.senderHash,
+        ciphertext: chunk.ciphertext,
+        iv: chunk.iv,
+        createdAt: serverTimestamp(),
+      });
+      uploadedRefs.push(chunkRef);
+      params.onProgress?.(i + 1, total);
+    }
+
+    const batch = writeBatch(db);
+    const msgRef = doc(db, 'conversations', params.convId, 'messages', msgId);
+    batch.set(msgRef, {
+      id: msgId,
+      senderHash: params.senderHash,
+      ciphertext: params.metaCiphertext,
+      iv: params.metaIv,
+      msgType: 'file' as MessageType,
+      createdAt: serverTimestamp(),
+    });
+    const convRef = doc(db, 'conversations', params.convId);
+    const convUpdate: Record<string, unknown> = {
+      lastSenderHash: params.senderHash,
+      lastMessageAt: serverTimestamp(),
+      lastMsgType: 'file' as MessageType,
+      updatedAt: serverTimestamp(),
+    };
+    if (params.lastPreviewCipher && params.lastPreviewCipher.length <= 1024 && params.lastPreviewIv) {
+      convUpdate.lastPreviewCipher = params.lastPreviewCipher;
+      convUpdate.lastPreviewIv = params.lastPreviewIv;
+    }
+    batch.update(convRef, convUpdate);
+    await batch.commit();
+    return msgId;
+  } catch (error) {
+    // Best-effort cleanup so failed uploads leave no orphaned chunk documents
+    if (uploadedRefs.length > 0) {
+      try {
+        const cleanupBatch = writeBatch(db);
+        uploadedRefs.forEach((r) => cleanupBatch.delete(r));
+        await cleanupBatch.commit();
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    handleFirestoreError(error, OperationType.WRITE, `conversations/${params.convId}/messages/${msgId}`);
+  }
+}
+
+export async function fetchFileChunks(convId: string, msgId: string): Promise<MessageChunkDoc[]> {
+  const path = `conversations/${convId}/messages/${msgId}/chunks`;
+  try {
+    const q = query(
+      collection(db, 'conversations', convId, 'messages', msgId, 'chunks'),
+      orderBy('index', 'asc'),
+      limit(20),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as MessageChunkDoc).sort((a, b) => a.index - b.index);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+async function deleteMessageChunksBestEffort(convId: string, msgId: string): Promise<void> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'conversations', convId, 'messages', msgId, 'chunks'), limit(20)),
+    );
+    if (snap.empty) return;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  } catch {
+    // Non-blocking cleanup
+  }
+}
+
 export async function editEncryptedMessage(params: {
   convId: string;
   msgId: string;
@@ -453,9 +562,16 @@ export async function updatePresenceLastSeen(phoneHash: string): Promise<void> {
   }
 }
 
-export async function deleteSingleMessage(convId: string, msgId: string): Promise<void> {
+export async function deleteSingleMessage(
+  convId: string,
+  msgId: string,
+  hasChunks = false,
+): Promise<void> {
   const path = `conversations/${convId}/messages/${msgId}`;
   try {
+    if (hasChunks) {
+      await deleteMessageChunksBestEffort(convId, msgId);
+    }
     await deleteDoc(doc(db, 'conversations', convId, 'messages', msgId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -487,6 +603,10 @@ export async function clearConversationMessages(convId: string): Promise<void> {
   try {
     const snap = await getDocs(query(collection(db, 'conversations', convId, 'messages'), limit(200)));
     if (snap.empty) return;
+    const fileDocs = snap.docs.filter((d) => (d.data() as CipherMessage).msgType === 'file');
+    for (const fd of fileDocs) {
+      await deleteMessageChunksBestEffort(convId, fd.id);
+    }
     const batch = writeBatch(db);
     snap.docs.forEach((d) => batch.delete(d.ref));
     await batch.commit();

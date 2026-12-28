@@ -92,9 +92,11 @@ export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
               ? `صورة مشفّرة${message.caption ? `: ${message.caption}` : ''}`
               : message.msgType === 'video'
                 ? `فيديو مشفّر${message.caption ? `: ${message.caption}` : ''}`
-                : message.msgType === 'audio'
-                  ? 'رسالة صوتية مشفّرة'
-                  : message.text}
+                : message.msgType === 'file'
+                  ? `مستند مشفّر: ${message.media?.fileName || 'ملف'}`
+                  : message.msgType === 'audio'
+                    ? 'رسالة صوتية مشفّرة'
+                    : message.text}
           </span>
         </div>
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Film, Image as ImageIcon, Mic, Star, Trash2, X } from 'lucide-react';
+import { FileText, Film, Image as ImageIcon, Mic, Star, Trash2, X } from 'lucide-react';
 import type { StarredMessageRecord } from '../types/appTypes';
 
 interface StarredMessagesModalProps {
@@ -86,6 +86,7 @@ export const StarredMessagesModal: React.FC<StarredMessagesModalProps> = ({
                         {item.msgType === 'image' && <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[#8696A0]" />}
                         {item.msgType === 'video' && <Film className="h-3.5 w-3.5 shrink-0 text-[#8696A0]" />}
                         {item.msgType === 'audio' && <Mic className="h-3.5 w-3.5 shrink-0 text-[#8696A0]" />}
+                        {item.msgType === 'file' && <FileText className="h-3.5 w-3.5 shrink-0 text-[#B3A4FF]" />}
                         <span className="truncate">{item.preview}</span>
                       </div>
                       <div className="mt-1 text-[10.5px] text-[#8696A0]">

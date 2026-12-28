@@ -14,6 +14,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileText,
   Film,
   Forward,
   Image as ImageIcon,
@@ -51,9 +52,11 @@ import {
   clearConversationMessages,
   deleteSingleMessage,
   editEncryptedMessage,
+  fetchFileChunks,
   fetchPhoneAccountByHash,
   lookupPhoneByE164,
   markConversationReadRemote,
+  sendChunkedFileMessage,
   sendEncryptedMessage,
   setMessageReactionEncrypted,
   startOrOpenConversation,
@@ -84,11 +87,17 @@ import {
 } from '../services/localPrefs';
 import {
   base64ToBlobUrl,
+  base64ToBytes,
   blobToBase64,
+  bytesToBase64,
   compressImageForE2ee,
+  formatFileSize,
   formatMediaDuration,
+  inferDownloadFileName,
   pickSupportedAudioMimeType,
   prepareVideoForE2ee,
+  sanitizeFileName,
+  saveMediaFile,
 } from '../utils/media';
 import { formatPhoneDisplay, normalizePhoneE164 } from '../utils/phone';
 import { useDirectCall } from '../hooks/useDirectCall';
@@ -98,6 +107,7 @@ import { Avatar } from './Avatar';
 import { CallOverlay } from './CallOverlay';
 import { ContactInfoDrawer } from './ContactInfoDrawer';
 import { EmojiPicker } from './EmojiPicker';
+import { FileMessageCard } from './FileMessageCard';
 import { ForwardMessageModal, type ForwardTarget } from './ForwardMessageModal';
 import { MessageActionMenu } from './MessageActionMenu';
 import { PhoneNumberInput } from './PhoneNumberInput';
@@ -219,6 +229,7 @@ function buildCompactPreviewText(msgType: MessageType, text?: string): string {
   const clean = (text ?? '').replace(/\s+/g, ' ').trim();
   if (msgType === 'image') return clean ? `صورة: ${clean.slice(0, 60)}` : 'صورة';
   if (msgType === 'video') return clean ? `فيديو: ${clean.slice(0, 60)}` : 'فيديو';
+  if (msgType === 'file') return clean ? `مستند: ${clean.slice(0, 60)}` : 'مستند';
   if (msgType === 'audio') return 'رسالة صوتية';
   return clean.slice(0, 80);
 }
@@ -492,9 +503,10 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     };
   }, [conversations, identity, myPrivateKey, phoneMap]);
 
-  // Media attachment (image + video) & voice recording state
+  // Media attachment (image + video + document) & voice recording state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const docInputRef = useRef<HTMLInputElement | null>(null);
   const [pendingImage, setPendingImage] = useState<{
     mime: string;
     base64: string;
@@ -518,6 +530,16 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
   const [videoCaption, setVideoCaption] = useState<string>('');
   const [preparingVideo, setPreparingVideo] = useState<boolean>(false);
   const [videoProgress, setVideoProgress] = useState<{ pct: number; label: string } | null>(null);
+  const [pendingFile, setPendingFile] = useState<{
+    file: File;
+    fileName: string;
+    mime: string;
+    sizeBytes: number;
+    chunked: boolean;
+  } | null>(null);
+  const [fileCaption, setFileCaption] = useState<string>('');
+  const [fileUploadProgress, setFileUploadProgress] = useState<{ pct: number; label: string } | null>(null);
+  const [downloadingFileMap, setDownloadingFileMap] = useState<Record<string, number | true>>({});
   const [lightboxImage, setLightboxImage] = useState<{
     url: string;
     mime: string;
@@ -987,41 +1009,55 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         const reactions = await decryptReactionMap(m.reactions);
         try {
           const decrypted = await decryptMessageText(convKey, m.ciphertext, m.iv);
-          if (msgType === 'image' || msgType === 'audio' || msgType === 'video') {
+          if (msgType === 'image' || msgType === 'audio' || msgType === 'video' || msgType === 'file') {
             const parsed = JSON.parse(decrypted) as EncryptedMediaPayload;
-            const sig = `${m.iv}:${parsed.data.length}`;
-            let cached = mediaUrlCacheRef.current.get(m.id);
-            if (!cached || cached.sig !== sig) {
-              if (cached) {
-                URL.revokeObjectURL(cached.url);
-                if (cached.thumbUrl) URL.revokeObjectURL(cached.thumbUrl);
+            const isChunkedFile = msgType === 'file' && Boolean(parsed.chunked);
+            let url = '';
+            let thumbUrl: string | undefined;
+
+            if (!isChunkedFile && parsed.data) {
+              const sig = `${m.iv}:${parsed.data.length}`;
+              let cached = mediaUrlCacheRef.current.get(m.id);
+              if (!cached || cached.sig !== sig) {
+                if (cached) {
+                  URL.revokeObjectURL(cached.url);
+                  if (cached.thumbUrl) URL.revokeObjectURL(cached.thumbUrl);
+                }
+                url = base64ToBlobUrl(parsed.data, parsed.mime);
+                const thumbMime = parsed.thumb?.startsWith('/9j/') ? 'image/jpeg' : 'image/webp';
+                thumbUrl = parsed.thumb
+                  ? base64ToBlobUrl(parsed.thumb, thumbMime)
+                  : undefined;
+                cached = { sig, url, thumbUrl };
+                mediaUrlCacheRef.current.set(m.id, cached);
+              } else {
+                url = cached.url;
+                thumbUrl = cached.thumbUrl;
               }
-              const url = base64ToBlobUrl(parsed.data, parsed.mime);
-              const thumbMime = parsed.thumb?.startsWith('/9j/') ? 'image/jpeg' : 'image/webp';
-              const thumbUrl = parsed.thumb
-                ? base64ToBlobUrl(parsed.thumb, thumbMime)
-                : undefined;
-              cached = { sig, url, thumbUrl };
-              mediaUrlCacheRef.current.set(m.id, cached);
             }
+
             return {
               id: m.id,
               senderHash: m.senderHash,
               msgType,
-              text: parsed.caption ?? '',
+              text: parsed.caption ?? parsed.fileName ?? '',
               caption: parsed.caption,
               replyTo: parsed.replyTo,
               forwarded: Boolean(parsed.forwarded),
               reactions,
               media: {
-                mime: parsed.mime,
-                base64: parsed.data,
-                url: cached.url,
-                thumbUrl: cached.thumbUrl,
+                mime: parsed.mime || 'application/octet-stream',
+                base64: parsed.data || '',
+                url,
+                thumbUrl,
                 thumbBase64: parsed.thumb,
                 width: parsed.width,
                 height: parsed.height,
                 durationSec: parsed.durationSec,
+                fileName: parsed.fileName,
+                sizeBytes: parsed.sizeBytes,
+                chunkCount: parsed.chunkCount,
+                chunked: isChunkedFile,
               },
               ciphertext: m.ciphertext,
               iv: m.iv,
@@ -1077,9 +1113,11 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                 ? 'تعذر فك تشفير هذه الصورة.'
                 : msgType === 'video'
                   ? 'تعذر فك تشفير هذا الفيديو.'
-                  : msgType === 'audio'
-                    ? 'تعذر فك تشفير هذا التسجيل الصوتي.'
-                    : 'تعذر فك تشفير هذه الرسالة (قد يكون المفتاح قد تغيّر).',
+                  : msgType === 'file'
+                    ? 'تعذر فك تشفير هذا المستند.'
+                    : msgType === 'audio'
+                      ? 'تعذر فك تشفير هذا التسجيل الصوتي.'
+                      : 'تعذر فك تشفير هذه الرسالة (قد يكون المفتاح قد تغيّر).',
             reactions,
             ciphertext: m.ciphertext,
             iv: m.iv,
@@ -1096,7 +1134,14 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         if (activeConv && decoded.length > 0) {
           const last = decoded[decoded.length - 1];
           if (!last.failedToDecrypt) {
-            const summary = buildCompactPreviewText(last.msgType, last.msgType === 'text' ? last.text : last.caption);
+            const summary = buildCompactPreviewText(
+              last.msgType,
+              last.msgType === 'text'
+                ? last.text
+                : last.msgType === 'file'
+                  ? last.media?.fileName || last.caption
+                  : last.caption,
+            );
             const entry: LocalPreviewEntry = {
               text: summary,
               msgType: last.msgType,
@@ -1186,7 +1231,11 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
       const senderName = isMineMsg ? 'أنت' : activePeer?.name || 'مستخدم';
       const previewSource = buildCompactPreviewText(
         msg.msgType,
-        msg.msgType === 'text' ? msg.text : msg.caption,
+        msg.msgType === 'text'
+          ? msg.text
+          : msg.msgType === 'file'
+            ? msg.media?.fileName || msg.caption
+            : msg.caption,
       );
       setEditingMsg(null);
       setReplyTo({
@@ -1221,7 +1270,11 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         msgType: msg.msgType,
         preview: buildCompactPreviewText(
           msg.msgType,
-          msg.msgType === 'text' ? msg.text : msg.caption,
+          msg.msgType === 'text'
+            ? msg.text
+            : msg.msgType === 'file'
+              ? msg.media?.fileName || msg.caption
+              : msg.caption,
         ),
         createdAtMs: msg.createdAtMs,
         starredAt: Date.now(),
@@ -1379,8 +1432,10 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
   const handleDeleteMessage = useCallback(
     async (msgId: string) => {
       if (!activeConv) return;
+      const targetMsg = messages.find((m) => m.id === msgId);
+      const hasChunks = Boolean(targetMsg?.msgType === 'file' && targetMsg.media?.chunked);
       try {
-        await deleteSingleMessage(activeConv.id, msgId);
+        await deleteSingleMessage(activeConv.id, msgId, hasChunks);
         setStarredItems(removeStarredForMessage(activeConv.id, msgId));
         if (replyTo?.id === msgId) setReplyTo(null);
         if (editingMsg?.id === msgId) {
@@ -1392,7 +1447,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         setChatError(err instanceof Error ? err.message : 'تعذر حذف الرسالة.');
       }
     },
-    [activeConv, editingMsg?.id, replyTo?.id, showToast],
+    [activeConv, editingMsg?.id, messages, replyTo?.id, showToast],
   );
 
   const forwardTargets = useMemo<ForwardTarget[]>(() => {
@@ -1495,6 +1550,58 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
               forwarded: true,
             };
             plainPayload = JSON.stringify(payload);
+          } else if (forwardMsg.msgType === 'file' && forwardMsg.media) {
+            if (forwardMsg.media.chunked && activeConv && convKey) {
+              const rawChunks = await fetchFileChunks(activeConv.id, forwardMsg.id);
+              const reEncryptedChunks: Array<{ ciphertext: string; iv: string }> = [];
+              for (const ch of rawChunks) {
+                const plainChunkB64 = await decryptMessageText(convKey, ch.ciphertext, ch.iv);
+                const enc = await encryptMessageText(targetKey, plainChunkB64);
+                reEncryptedChunks.push(enc);
+              }
+              const metaPayload: EncryptedMediaPayload = {
+                v: 1,
+                type: 'file',
+                mime: forwardMsg.media.mime,
+                data: '',
+                fileName: forwardMsg.media.fileName,
+                sizeBytes: forwardMsg.media.sizeBytes,
+                chunkCount: reEncryptedChunks.length,
+                chunked: true,
+                caption: forwardMsg.caption,
+                forwarded: true,
+              };
+              const previewText = buildCompactPreviewText(
+                'file',
+                forwardMsg.media.fileName || forwardMsg.caption,
+              );
+              const [metaEnc, prevEnc] = await Promise.all([
+                encryptMessageText(targetKey, JSON.stringify(metaPayload)),
+                encryptMessageText(targetKey, previewText),
+              ]);
+              await sendChunkedFileMessage({
+                convId: targetConv.id,
+                senderHash: identity.phoneHash,
+                metaCiphertext: metaEnc.ciphertext,
+                metaIv: metaEnc.iv,
+                chunks: reEncryptedChunks,
+                lastPreviewCipher: prevEnc.ciphertext,
+                lastPreviewIv: prevEnc.iv,
+              });
+              lastOpenedConv = targetConv;
+              continue;
+            }
+            const payload: EncryptedMediaPayload = {
+              v: 1,
+              type: 'file',
+              mime: forwardMsg.media.mime,
+              data: forwardMsg.media.base64,
+              fileName: forwardMsg.media.fileName,
+              sizeBytes: forwardMsg.media.sizeBytes,
+              caption: forwardMsg.caption,
+              forwarded: true,
+            };
+            plainPayload = JSON.stringify(payload);
           } else if (forwardMsg.msgType === 'audio' && forwardMsg.media) {
             const payload: EncryptedMediaPayload = {
               v: 1,
@@ -1517,7 +1624,11 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
 
           const previewText = buildCompactPreviewText(
             forwardMsg.msgType,
-            forwardMsg.msgType === 'text' ? forwardMsg.text : forwardMsg.caption,
+            forwardMsg.msgType === 'text'
+              ? forwardMsg.text
+              : forwardMsg.msgType === 'file'
+                ? forwardMsg.media?.fileName || forwardMsg.caption
+                : forwardMsg.caption,
           );
           const [{ ciphertext, iv }, prevEnc] = await Promise.all([
             encryptMessageText(targetKey, plainPayload),
@@ -1553,7 +1664,8 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     },
     [
       accountDoc,
-      activeConv?.id,
+      activeConv,
+      convKey,
       conversations,
       forwardMsg,
       identity,
@@ -1651,6 +1763,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     clearPendingVideo();
+    clearPendingFile();
     setChatError(null);
     setPreparingImage(true);
     try {
@@ -1722,6 +1835,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     clearPendingImage();
+    clearPendingFile();
     setChatError(null);
     setPreparingVideo(true);
     setVideoProgress({ pct: 5, label: 'جارٍ تجهيز الفيديو...' });
@@ -1789,6 +1903,212 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
       setSending(false);
     }
   };
+
+  const clearPendingFile = () => {
+    setPendingFile(null);
+    setFileCaption('');
+    setFileUploadProgress(null);
+    if (docInputRef.current) docInputRef.current.value = '';
+  };
+
+  const handleDocumentFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    clearPendingImage();
+    clearPendingVideo();
+    setChatError(null);
+    if (file.size <= 0) {
+      setChatError('الملف المختار فارغ.');
+      if (docInputRef.current) docInputRef.current.value = '';
+      return;
+    }
+    if (file.size > APP_LIMITS.maxDocumentBytes) {
+      setChatError(`حجم المستند يتجاوز الحد الأقصى المسموح (${formatFileSize(APP_LIMITS.maxDocumentBytes)}).`);
+      if (docInputRef.current) docInputRef.current.value = '';
+      return;
+    }
+    const fileName = sanitizeFileName(file.name);
+    const mime = file.type || 'application/octet-stream';
+    setPendingFile({
+      file,
+      fileName,
+      mime,
+      sizeBytes: file.size,
+      chunked: file.size > APP_LIMITS.maxInlineFileBytes,
+    });
+    setFileCaption('');
+  };
+
+  const handleSendPendingFile = async () => {
+    if (!pendingFile || !activeConv || !convKey || !identity || sending) return;
+    setSending(true);
+    setChatError(null);
+    try {
+      const caption = fileCaption.trim() || undefined;
+      const previewText = buildCompactPreviewText('file', pendingFile.fileName);
+
+      if (!pendingFile.chunked) {
+        setFileUploadProgress({ pct: 35, label: 'جارٍ تشفير المستند...' });
+        const base64 = await blobToBase64(pendingFile.file);
+        const payload: EncryptedMediaPayload = {
+          v: 1,
+          type: 'file',
+          mime: pendingFile.mime,
+          data: base64,
+          fileName: pendingFile.fileName,
+          sizeBytes: pendingFile.sizeBytes,
+          chunked: false,
+          caption,
+          replyTo: replyTo ?? undefined,
+        };
+        const [{ ciphertext, iv }, prevEnc] = await Promise.all([
+          encryptMessageText(convKey, JSON.stringify(payload)),
+          encryptMessageText(convKey, previewText),
+        ]);
+        setFileUploadProgress({ pct: 80, label: 'جارٍ إرسال المستند...' });
+        await sendEncryptedMessage({
+          convId: activeConv.id,
+          senderHash: identity.phoneHash,
+          ciphertext,
+          iv,
+          msgType: 'file',
+          lastPreviewCipher: prevEnc.ciphertext,
+          lastPreviewIv: prevEnc.iv,
+        });
+      } else {
+        const buffer = await pendingFile.file.arrayBuffer();
+        const rawBytes = new Uint8Array(buffer);
+        const chunkSize = APP_LIMITS.fileChunkRawBytes;
+        const totalChunks = Math.ceil(rawBytes.length / chunkSize);
+        if (totalChunks > APP_LIMITS.maxFileChunks) {
+          throw new Error('حجم المستند أكبر من الحد المسموح.');
+        }
+
+        const encryptedChunks: Array<{ ciphertext: string; iv: string }> = [];
+        for (let i = 0; i < totalChunks; i += 1) {
+          const start = i * chunkSize;
+          const end = Math.min(rawBytes.length, start + chunkSize);
+          const sliceB64 = bytesToBase64(rawBytes.subarray(start, end));
+          const enc = await encryptMessageText(convKey, sliceB64);
+          encryptedChunks.push(enc);
+          const pct = Math.round(((i + 1) / totalChunks) * 45);
+          setFileUploadProgress({ pct, label: `جارٍ تشفير الجزء ${i + 1}/${totalChunks}...` });
+        }
+
+        const metaPayload: EncryptedMediaPayload = {
+          v: 1,
+          type: 'file',
+          mime: pendingFile.mime,
+          data: '',
+          fileName: pendingFile.fileName,
+          sizeBytes: pendingFile.sizeBytes,
+          chunkCount: totalChunks,
+          chunked: true,
+          caption,
+          replyTo: replyTo ?? undefined,
+        };
+        const [metaEnc, prevEnc] = await Promise.all([
+          encryptMessageText(convKey, JSON.stringify(metaPayload)),
+          encryptMessageText(convKey, previewText),
+        ]);
+
+        await sendChunkedFileMessage({
+          convId: activeConv.id,
+          senderHash: identity.phoneHash,
+          metaCiphertext: metaEnc.ciphertext,
+          metaIv: metaEnc.iv,
+          chunks: encryptedChunks,
+          lastPreviewCipher: prevEnc.ciphertext,
+          lastPreviewIv: prevEnc.iv,
+          onProgress: (done, total) => {
+            const pct = 45 + Math.round((done / total) * 53);
+            setFileUploadProgress({ pct, label: `جارٍ رفع الجزء ${done}/${total}...` });
+          },
+        });
+      }
+
+      clearPendingFile();
+      setReplyTo(null);
+      showToast('تم إرسال المستند المشفّر');
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'تعذر إرسال المستند المشفّر.');
+    } finally {
+      setSending(false);
+      setFileUploadProgress(null);
+    }
+  };
+
+  const handleDownloadMessage = useCallback(
+    async (msg: PlainMessage) => {
+      if (!msg.media || msg.failedToDecrypt) return;
+      if (msg.msgType === 'text') return;
+
+      const fileName = inferDownloadFileName(
+        msg.msgType,
+        msg.media.mime,
+        msg.media.fileName,
+        msg.createdAtMs,
+      );
+
+      // Direct inline download for images, videos, audio, and inline documents
+      if (!msg.media.chunked && (msg.media.url || msg.media.base64)) {
+        try {
+          await saveMediaFile(
+            { url: msg.media.url, base64: msg.media.base64, mime: msg.media.mime },
+            fileName,
+          );
+          showToast('بدأ تحميل الملف');
+        } catch (err) {
+          setChatError(err instanceof Error ? err.message : 'تعذر حفظ الملف.');
+        }
+        return;
+      }
+
+      // On-demand chunk fetch + AES-GCM decrypt + reassembly for large documents
+      if (msg.media.chunked && activeConv && convKey) {
+        if (downloadingFileMap[msg.id]) return;
+        setDownloadingFileMap((prev) => ({ ...prev, [msg.id]: 1 }));
+        setChatError(null);
+        try {
+          const chunks = await fetchFileChunks(activeConv.id, msg.id);
+          if (chunks.length === 0) {
+            throw new Error('لم يتم العثور على أجزاء المستند في قاعدة البيانات.');
+          }
+          const byteParts: Uint8Array[] = [];
+          let totalLen = 0;
+          for (let i = 0; i < chunks.length; i += 1) {
+            const ch = chunks[i];
+            const plainB64 = await decryptMessageText(convKey, ch.ciphertext, ch.iv);
+            const bytes = base64ToBytes(plainB64);
+            byteParts.push(bytes);
+            totalLen += bytes.length;
+            const pct = Math.min(99, Math.round(((i + 1) / chunks.length) * 100));
+            setDownloadingFileMap((prev) => ({ ...prev, [msg.id]: pct }));
+          }
+          const merged = new Uint8Array(totalLen);
+          let offset = 0;
+          for (const part of byteParts) {
+            merged.set(part, offset);
+            offset += part.length;
+          }
+          await saveMediaFile(
+            { base64: bytesToBase64(merged), mime: msg.media.mime || 'application/octet-stream' },
+            fileName,
+          );
+          showToast('تم فك تشفير المستند وبدأ التحميل');
+        } catch (err) {
+          setChatError(err instanceof Error ? err.message : 'تعذر تحميل المستند.');
+        } finally {
+          setDownloadingFileMap((prev) => {
+            const next = { ...prev };
+            delete next[msg.id];
+            return next;
+          });
+        }
+      }
+    },
+    [activeConv, convKey, downloadingFileMap, showToast],
+  );
 
   // Voice note recording with MediaRecorder (auto-capped at 60s to fit E2EE Firestore doc)
   const stopAudioTracks = () => {
@@ -2453,6 +2773,9 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                                           )}
                                           {preview.msgType === 'audio' && (
                                             <Mic className="h-3.5 w-3.5 shrink-0 text-[#8696A0]" />
+                                          )}
+                                          {preview.msgType === 'file' && (
+                                            <FileText className="h-3.5 w-3.5 shrink-0 text-[#B3A4FF]" />
                                           )}
                                           <span className="truncate">
                                             {isMineLast && !peer.isSelf ? `أنت: ${preview.text}` : preview.text}
@@ -3157,12 +3480,40 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                                     </p>
                                   )}
                                 </div>
+                              ) : msg.msgType === 'file' && msg.media ? (
+                                <div>
+                                  <FileMessageCard
+                                    fileName={msg.media.fileName || 'مستند'}
+                                    mime={msg.media.mime}
+                                    sizeBytes={msg.media.sizeBytes}
+                                    isMine={isMine}
+                                    downloading={Boolean(downloadingFileMap[msg.id])}
+                                    downloadPct={
+                                      typeof downloadingFileMap[msg.id] === 'number'
+                                        ? (downloadingFileMap[msg.id] as number)
+                                        : undefined
+                                    }
+                                    onDownload={() => void handleDownloadMessage(msg)}
+                                  />
+                                  {msg.caption && (
+                                    <p
+                                      className={`whitespace-pre-wrap break-words px-1 pt-1.5 leading-relaxed ${msgFontSizeClass}`}
+                                    >
+                                      {renderHighlightedText(
+                                        msg.caption,
+                                        activeHighlightQuery,
+                                        isActiveSearchMatch,
+                                      )}
+                                    </p>
+                                  )}
+                                </div>
                               ) : msg.msgType === 'audio' && msg.media ? (
                                 <div onClick={(e) => e.stopPropagation()} className="py-0.5">
                                   <VoiceNotePlayer
                                     src={msg.media.url}
                                     durationSec={msg.media.durationSec}
                                     isMine={isMine}
+                                    onDownload={() => void handleDownloadMessage(msg)}
                                   />
                                 </div>
                               ) : (
@@ -3450,6 +3801,74 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
               </div>
             )}
 
+            {/* Pending encrypted document preview strip */}
+            {pendingFile && (
+              <div className="border-t border-[#222E35] bg-[#202C33] px-4 py-2.5 sm:px-6">
+                <div className="mx-auto flex max-w-4xl flex-col gap-2">
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-[#7F66FF]/20 text-[#B3A4FF]">
+                      <FileText className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div dir="auto" className="truncate text-xs font-medium text-[#E9EDEF]">
+                        {pendingFile.fileName}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[#8696A0] tabular-nums">
+                        {formatFileSize(pendingFile.sizeBytes)}
+                        {pendingFile.chunked ? ' • سيُقسّم ويُشفّر تلقائياً' : ' • تشفير مباشر'}
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={fileCaption}
+                      onChange={(e) => setFileCaption(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleSendPendingFile();
+                        }
+                      }}
+                      placeholder="تعليق (اختياري)..."
+                      className="hidden h-9 w-44 rounded-lg bg-[#2A3942] px-3 text-xs text-[#E9EDEF] placeholder:text-[#8696A0] focus:outline-none sm:block"
+                    />
+                    <button
+                      type="button"
+                      disabled={sending || !convKey}
+                      onClick={() => void handleSendPendingFile()}
+                      aria-label="إرسال المستند المشفّر"
+                      className="flex h-10 items-center justify-center rounded-full bg-[#00A884] px-4 text-xs font-semibold text-[#111B21] hover:bg-[#06CF9C] disabled:opacity-40 whitespace-nowrap"
+                    >
+                      {sending ? 'جارٍ الإرسال...' : 'إرسال'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={clearPendingFile}
+                      aria-label="إلغاء المستند"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#8696A0] hover:bg-white/[0.08] hover:text-[#F15C6D] disabled:opacity-40"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  {fileUploadProgress && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-[#AEBFC9]">
+                        <span>{fileUploadProgress.label}</span>
+                        <span className="font-mono text-[#00A884] tabular-nums">{fileUploadProgress.pct}%</span>
+                      </div>
+                      <div className="h-1.5 overflow-hidden rounded-full bg-[#111B21]">
+                        <div
+                          className="h-full rounded-full bg-[#00A884] transition-all duration-150"
+                          style={{ width: `${fileUploadProgress.pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Edit Message Banner */}
             {editingMsg && (
               <div className="border-t border-[#222E35] bg-[#202C33] px-4 py-2 sm:px-6">
@@ -3495,6 +3914,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                   onClose={() => setAttachMenuOpen(false)}
                   onPickImage={() => fileInputRef.current?.click()}
                   onPickVideo={() => videoInputRef.current?.click()}
+                  onPickDocument={() => docInputRef.current?.click()}
                   onStartVoice={() => void handleStartVoiceRecord()}
                 />
               )}
@@ -3511,6 +3931,12 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                 type="file"
                 accept="video/mp4,video/webm,video/quicktime,video/ogg"
                 onChange={(e) => void handleVideoFileSelected(e)}
+                className="hidden"
+              />
+              <input
+                ref={docInputRef}
+                type="file"
+                onChange={handleDocumentFileSelected}
                 className="hidden"
               />
 
@@ -3819,14 +4245,19 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
             className="absolute left-4 right-4 top-4 flex items-center justify-between"
             onClick={(e) => e.stopPropagation()}
           >
-            <a
-              href={lightboxImage.url}
-              download={`image.${lightboxImage.mime.includes('webp') ? 'webp' : 'jpg'}`}
+            <button
+              type="button"
+              onClick={() => {
+                void saveMediaFile(
+                  { url: lightboxImage.url, mime: lightboxImage.mime },
+                  inferDownloadFileName('image', lightboxImage.mime, undefined, Date.now()),
+                ).catch(() => setChatError('تعذر حفظ الصورة.'));
+              }}
               className="flex h-10 items-center gap-1.5 rounded-full bg-[#202C33] px-4 text-xs font-medium text-[#E9EDEF] hover:bg-[#2A3942]"
             >
               <Download className="h-4 w-4" />
               <span>حفظ</span>
-            </a>
+            </button>
             <button
               type="button"
               onClick={() => setLightboxImage(null)}
@@ -3863,14 +4294,19 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
             className="absolute left-4 right-4 top-4 flex items-center justify-between"
             onClick={(e) => e.stopPropagation()}
           >
-            <a
-              href={lightboxVideo.url}
-              download={`video.${lightboxVideo.mime.includes('webm') ? 'webm' : 'mp4'}`}
+            <button
+              type="button"
+              onClick={() => {
+                void saveMediaFile(
+                  { url: lightboxVideo.url, mime: lightboxVideo.mime },
+                  inferDownloadFileName('video', lightboxVideo.mime, undefined, Date.now()),
+                ).catch(() => setChatError('تعذر حفظ الفيديو.'));
+              }}
               className="flex h-10 items-center gap-1.5 rounded-full bg-[#202C33] px-4 text-xs font-medium text-[#E9EDEF] hover:bg-[#2A3942]"
             >
               <Download className="h-4 w-4" />
               <span>حفظ</span>
-            </a>
+            </button>
             <button
               type="button"
               onClick={() => setLightboxVideo(null)}
@@ -3946,6 +4382,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
           onClearChat={() => setConfirmClearOpen(true)}
           onOpenImage={(url, mime, caption) => setLightboxImage({ url, mime, caption })}
           onOpenVideo={(url, mime, caption) => setLightboxVideo({ url, mime, caption })}
+          onDownloadMessage={(msg) => void handleDownloadMessage(msg)}
           onJumpToMessage={handleJumpToMessage}
           onOpenStarred={() => {
             setContactInfoOpen(false);
@@ -4001,6 +4438,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
             onEdit={() => handleStartEdit(activeActionMsg)}
             onToggleStar={() => handleToggleStarMsg(activeActionMsg)}
             onForward={() => setForwardMsg(activeActionMsg)}
+            onDownload={() => void handleDownloadMessage(activeActionMsg)}
             onCopy={() => void handleCopyMessage(activeActionMsg)}
             onToggleCipher={() => toggleCipherPreview(activeActionMsg.id)}
             onDelete={() => void handleDeleteMessage(activeActionMsg.id)}

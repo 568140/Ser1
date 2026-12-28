@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Copy,
+  Download,
   Eye,
   EyeOff,
   Forward,
@@ -27,6 +28,7 @@ interface MessageActionMenuProps {
   onEdit: () => void;
   onToggleStar: () => void;
   onForward: () => void;
+  onDownload: () => void;
   onCopy: () => void;
   onToggleCipher: () => void;
   onDelete: () => void;
@@ -45,6 +47,7 @@ export const MessageActionMenu: React.FC<MessageActionMenuProps> = ({
   onEdit,
   onToggleStar,
   onForward,
+  onDownload,
   onCopy,
   onToggleCipher,
   onDelete,
@@ -55,6 +58,13 @@ export const MessageActionMenu: React.FC<MessageActionMenuProps> = ({
   const copyableText =
     !message.failedToDecrypt &&
     (message.msgType === 'text' ? message.text : message.caption || '').trim();
+  const canDownload =
+    !message.failedToDecrypt &&
+    Boolean(message.media) &&
+    (message.msgType === 'image' ||
+      message.msgType === 'video' ||
+      message.msgType === 'audio' ||
+      message.msgType === 'file');
 
   const canInteract = !message.pending && !message.failedToDecrypt;
 
@@ -103,9 +113,11 @@ export const MessageActionMenu: React.FC<MessageActionMenuProps> = ({
                   ? message.caption || 'صورة مشفّرة'
                   : message.msgType === 'video'
                     ? message.caption || 'فيديو مشفّر'
-                    : message.msgType === 'audio'
-                      ? 'رسالة صوتية مشفّرة'
-                      : message.text}
+                    : message.msgType === 'file'
+                      ? message.media?.fileName || message.caption || 'مستند مشفّر'
+                      : message.msgType === 'audio'
+                        ? 'رسالة صوتية مشفّرة'
+                        : message.text}
             </p>
             <button
               type="button"
@@ -200,6 +212,28 @@ export const MessageActionMenu: React.FC<MessageActionMenuProps> = ({
                     <span>تحويل إلى جهة أخرى</span>
                   </button>
                 </>
+              )}
+
+              {canDownload && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDownload();
+                    onClose();
+                  }}
+                  className="flex w-full items-center gap-3.5 px-5 py-3 text-right text-[14px] font-normal text-[#E9EDEF] transition-colors hover:bg-[#182229]"
+                >
+                  <Download className="h-[18px] w-[18px] text-[#00A884]" />
+                  <span>
+                    {message.msgType === 'image'
+                      ? 'تحميل الصورة'
+                      : message.msgType === 'video'
+                        ? 'تحميل الفيديو'
+                        : message.msgType === 'audio'
+                          ? 'تحميل التسجيل الصوتي'
+                          : 'تحميل المستند'}
+                  </span>
+                </button>
               )}
 
               {copyableText && (

@@ -1,9 +1,10 @@
 import React from 'react';
-import { Film, ImagePlus, Mic } from 'lucide-react';
+import { FileText, Film, ImagePlus, Mic } from 'lucide-react';
 
 interface AttachmentMenuProps {
   onPickImage: () => void;
   onPickVideo: () => void;
+  onPickDocument: () => void;
   onStartVoice: () => void;
   onClose: () => void;
 }
@@ -11,6 +12,7 @@ interface AttachmentMenuProps {
 export const AttachmentMenu: React.FC<AttachmentMenuProps> = ({
   onPickImage,
   onPickVideo,
+  onPickDocument,
   onStartVoice,
   onClose,
 }) => {
@@ -45,6 +47,20 @@ export const AttachmentMenu: React.FC<AttachmentMenuProps> = ({
           <Film className="h-[18px] w-[18px]" />
         </span>
         <span>فيديو</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          onClose();
+          onPickDocument();
+        }}
+        className="flex w-full items-center gap-3 px-4 py-2.5 text-right text-[14px] text-[#E9EDEF] transition-colors hover:bg-[#182229]"
+      >
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#7F66FF]/20 text-[#B3A4FF]">
+          <FileText className="h-[18px] w-[18px]" />
+        </span>
+        <span>مستند / ملف</span>
       </button>
 
       <button

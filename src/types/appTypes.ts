@@ -15,10 +15,15 @@ export const APP_LIMITS = {
   maxVideoDurationSec: 30,
   maxImageDimensionPx: 960,
   maxRawMediaBytes: 470000,
+  maxInlineFileBytes: 390000,
+  fileChunkRawBytes: 390000,
+  maxFileChunks: 14,
+  maxDocumentBytes: 5 * 1024 * 1024,
+  maxFileNameLength: 140,
 } as const;
 
 export type UnlockTrigger = 'equals' | 'double_equals';
-export type MessageType = 'text' | 'image' | 'audio' | 'video';
+export type MessageType = 'text' | 'image' | 'audio' | 'video' | 'file';
 export type CallType = 'audio' | 'video';
 export type CallStatus = 'ringing' | 'accepted' | 'rejected' | 'ended' | 'missed';
 export type ChatFontSize = 'sm' | 'md' | 'lg';
@@ -139,13 +144,17 @@ export interface CipherMessage {
 
 export interface EncryptedMediaPayload {
   v: 1;
-  type: 'image' | 'audio' | 'video';
+  type: 'image' | 'audio' | 'video' | 'file';
   mime: string;
   data: string;
   thumb?: string;
   width?: number;
   height?: number;
   durationSec?: number;
+  fileName?: string;
+  sizeBytes?: number;
+  chunkCount?: number;
+  chunked?: boolean;
   caption?: string;
   replyTo?: ReplyQuote;
   forwarded?: boolean;
@@ -160,6 +169,19 @@ export interface DecodedMedia {
   width?: number;
   height?: number;
   durationSec?: number;
+  fileName?: string;
+  sizeBytes?: number;
+  chunkCount?: number;
+  chunked?: boolean;
+}
+
+export interface MessageChunkDoc {
+  id: string;
+  index: number;
+  senderHash: string;
+  ciphertext: string;
+  iv: string;
+  createdAt?: Timestamp;
 }
 
 export interface PlainMessage {
