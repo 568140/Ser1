@@ -215,10 +215,10 @@ import {
   parseNotificationOpenUrl,
   resolveNotificationDisplay,
   type PushNotificationOpenTarget,
-} from '../services/pushPayload';
+} from '../services/pushContract';
 import { subscribeForegroundPush } from '../services/pushNotificationService';
 import { subscribeNativePushOpenTarget } from '../services/nativePushService';
-import { subscribePushOpenTarget, syncPushPrefsToSW } from '../services/swRegister';
+import { subscribePushOpenTarget, syncPushPrefsToSW } from '../services/offlineWorker';
 import {
   checkNativeMediaPermissions,
   isCapacitorAndroid,
