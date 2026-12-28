@@ -20,20 +20,22 @@ import {
 } from '../services/callService';
 import { formatPhoneDisplay } from '../utils/phone';
 import { callTonePlayer } from '../utils/ringtone';
+import { showPrivateNotification } from '../utils/notifications';
 import type { CallSignalDoc, CallType, LocalIdentity, ThreadRecord } from '../types/appTypes';
 import type { ActiveCallPhase } from '../components/CallOverlay';
+import {
+  checkNativeMediaPermissions,
+  isCapacitorAndroid,
+  requestNativeCameraPermission,
+  requestNativeMicrophonePermission,
+} from '../services/nativeAndroidBridge';
 
 function buildIceServers(): RTCIceServer[] {
-  const servers: RTCIceServer[] = [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:global.stun.twilio.com:3478' },
-    { urls: 'stun:stun.stunprotocol.org:3478' },
-  ];
+  // Direct device-to-device P2P on the same LAN/Wi-Fi uses local host candidates
+  // with zero external STUN/TURN services required.
+  const servers: RTCIceServer[] = [];
 
-  // Optional TURN relay configured via Vite environment variables (never hardcoded!)
+  // Optional custom relay only if explicitly provided via environment variables.
   const turnUrl = (import.meta.env.VITE_TURN_URL as string | undefined)?.trim();
   const turnUser = (import.meta.env.VITE_TURN_USERNAME as string | undefined)?.trim();
   const turnCred = (import.meta.env.VITE_TURN_CREDENTIAL as string | undefined)?.trim();
@@ -90,8 +92,13 @@ interface UseDirectCallOptions {
   myPublicKeySpki: string | null;
   myPrivateKey: CryptoKey | null;
   conversations: ThreadRecord[];
+  incomingCallsEnabled?: boolean;
   phoneMap: Record<string, string>;
+  mutedConvIds?: string[];
+  notificationsEnabled?: boolean;
+  hideNotificationPreview?: boolean;
   onCallActiveChange?: (active: boolean) => void;
+  onCallCompleted?: () => void;
 }
 
 function getPeerFromConv(
@@ -105,7 +112,6 @@ function getPeerFromConv(
   return {
     peerHash,
     peerName: isMeA ? conv.bName : conv.aName,
-    peerAvatar: isMeA ? conv.bAvatar : conv.aAvatar,
     peerPublicKey: isMeA ? conv.bPublicKey : conv.aPublicKey,
     peerPhoneDisplay: cachedPhone ? formatPhoneDisplay(cachedPhone) : null,
   };
@@ -130,10 +136,48 @@ function mapMediaError(err: unknown, type: CallType): string {
   return err instanceof Error ? err.message : 'تعذر بدء الاتصال المباشر.';
 }
 
+async function ensureNativeCallPermissions(type: CallType): Promise<void> {
+  if (!isCapacitorAndroid()) return;
+  const current = await checkNativeMediaPermissions();
+  if (current.microphone === 'permanently_denied') {
+    throw new Error(
+      'تم رفض إذن الميكروفون بشكل دائم. افتح إعدادات التطبيق في Android لتفعيله وإجراء المكالمات.',
+    );
+  }
+  if (current.microphone !== 'granted') {
+    const micResult = await requestNativeMicrophonePermission();
+    if (micResult !== 'granted') {
+      throw new Error(
+        micResult === 'permanently_denied'
+          ? 'تم رفض إذن الميكروفون بشكل دائم. يمكنك تفعيله من إعدادات التطبيق.'
+          : 'لم يتم منح إذن الميكروفون لإجراء المكالمة.',
+      );
+    }
+  }
+  if (type === 'video') {
+    if (current.camera === 'permanently_denied') {
+      throw new Error(
+        'تم رفض إذن الكاميرا بشكل دائم. افتح إعدادات التطبيق في Android لتفعيله لإجراء مكالمة فيديو.',
+      );
+    }
+    if (current.camera !== 'granted') {
+      const camResult = await requestNativeCameraPermission();
+      if (camResult !== 'granted') {
+        throw new Error(
+          camResult === 'permanently_denied'
+            ? 'تم رفض إذن الكاميرا بشكل دائم. يمكنك تفعيله من إعدادات التطبيق.'
+            : 'لم يتم منح إذن الكاميرا لإجراء مكالمة فيديو.',
+        );
+      }
+    }
+  }
+}
+
 async function acquireCallStream(
   type: CallType,
   facingMode: 'user' | 'environment',
 ): Promise<MediaStream> {
+  await ensureNativeCallPermissions(type);
   const audioConstraints: MediaTrackConstraints = {
     echoCancellation: true,
     noiseSuppression: true,
@@ -165,13 +209,17 @@ export function useDirectCall({
   myPublicKeySpki,
   myPrivateKey,
   conversations,
+  incomingCallsEnabled = true,
   phoneMap,
+  mutedConvIds = [],
+  notificationsEnabled = false,
+  hideNotificationPreview = true,
   onCallActiveChange,
+  onCallCompleted,
 }: UseDirectCallOptions) {
   const [phase, setPhase] = useState<ActiveCallPhase>('idle');
   const [callType, setCallType] = useState<CallType>('audio');
   const [peerName, setPeerName] = useState<string>('');
-  const [peerAvatar, setPeerAvatar] = useState<string | undefined>(undefined);
   const [peerPhoneDisplay, setPeerPhoneDisplay] = useState<string | null>(null);
   const [safetyNumber, setSafetyNumber] = useState<string>('');
   const [durationSec, setDurationSec] = useState<number>(0);
@@ -202,10 +250,20 @@ export function useDirectCall({
   const phaseRef = useRef<ActiveCallPhase>('idle');
   const conversationsRef = useRef<ThreadRecord[]>(conversations);
   const phoneMapRef = useRef<Record<string, string>>(phoneMap);
+  const mutedConvIdsRef = useRef<string[]>(mutedConvIds);
+  const notificationsEnabledRef = useRef<boolean>(notificationsEnabled);
+  const hidePreviewRef = useRef<boolean>(hideNotificationPreview);
+  const durationSecRef = useRef<number>(0);
+  const onCallCompletedRef = useRef(onCallCompleted);
 
   phaseRef.current = phase;
   conversationsRef.current = conversations;
   phoneMapRef.current = phoneMap;
+  mutedConvIdsRef.current = mutedConvIds;
+  notificationsEnabledRef.current = notificationsEnabled;
+  hidePreviewRef.current = hideNotificationPreview;
+  durationSecRef.current = durationSec;
+  onCallCompletedRef.current = onCallCompleted;
 
   useEffect(() => {
     onCallActiveChange?.(phase !== 'idle');
@@ -277,6 +335,7 @@ export function useDirectCall({
       if (oldSession) {
         // Delete ephemeral ICE candidate IP/port docs after ending call
         void cleanupCallCandidates(oldSession.convId, oldSession.callId);
+        onCallCompletedRef.current?.();
       }
 
       if (endCloseTimerRef.current !== null) window.clearTimeout(endCloseTimerRef.current);
@@ -435,7 +494,7 @@ export function useDirectCall({
         } else if (connState === 'failed' || iceState === 'failed') {
           setCanRetryIce(true);
           setError(
-            'تعذر إنشاء اتصال مباشر بين الشبكتين. تحقق من اتصال الإنترنت أو جرّب شبكة أخرى ثم اضغط «إعادة المحاولة».',
+            'تعذر إنشاء اتصال مباشر بين الجهازين. تأكد من أن الجهازين متصلان بنفس شبكة Wi-Fi أو الشبكة المحلية ثم اضغط «إعادة المحاولة».',
           );
         } else if (connState === 'disconnected' || iceState === 'disconnected') {
           setStatusNote('انقطع الاتصال مؤقتاً، جارٍ إعادة الربط...');
@@ -496,7 +555,7 @@ export function useDirectCall({
 
   // Listen for incoming calls across ALL non-self conversations (stable dependency!)
   useEffect(() => {
-    if (!identity || !myPrivateKey || !convWatchSignature) return;
+    if (!identity || !myPrivateKey || !convWatchSignature || !incomingCallsEnabled) return;
     const activeConvs = conversationsRef.current.filter((c) => !c.isSelf);
     const unsubs: Unsubscribe[] = [];
 
@@ -504,6 +563,7 @@ export function useDirectCall({
       const unsub = subscribeIncomingCallsForConv(conv.id, identity.phoneHash, (calls) => {
         const fresh = calls.find((c) => !ignoredCallIdsRef.current.has(c.id));
         if (!fresh) return;
+        if (fresh.convId && conv.blockedBy && conv.blockedBy.length > 0) return;
         if (phaseRef.current !== 'idle') return;
 
         const peer = getPeerFromConv(conv, identity.phoneHash, phoneMapRef.current);
@@ -530,7 +590,6 @@ export function useDirectCall({
             sessionRef.current = session;
             setCallType(fresh.callType);
             setPeerName(peer.peerName);
-            setPeerAvatar(peer.peerAvatar);
             setPeerPhoneDisplay(peer.peerPhoneDisplay);
             setSafetyNumber(sn);
             setDurationSec(0);
@@ -538,7 +597,18 @@ export function useDirectCall({
             setStatusNote(null);
             setCanRetryIce(false);
             setPhase('incoming');
-            callTonePlayer.startIncomingRing();
+            const isMutedConv = mutedConvIdsRef.current.includes(conv.id);
+            if (!isMutedConv) {
+              callTonePlayer.startIncomingRing();
+              showPrivateNotification({
+                enabled: notificationsEnabledRef.current,
+                hidePreview: hidePreviewRef.current,
+                title: fresh.callType === 'video' ? `مكالمة فيديو من ${peer.peerName}` : `مكالمة صوتية من ${peer.peerName}`,
+                body: 'اضغط للرد على المكالمة',
+                tag: `call-${fresh.id}`,
+                forceEvenIfVisible: false,
+              });
+            }
 
             // Watch if caller cancels before callee answers
             if (callUnsubRef.current) callUnsubRef.current();
@@ -546,7 +616,16 @@ export function useDirectCall({
               if (!docData || docData.status !== 'ringing') {
                 if (phaseRef.current === 'incoming') {
                   ignoredCallIdsRef.current.add(fresh.id);
-                  finishCallUi('تم إلغاء المكالمة');
+                  if (docData?.status === 'missed' && !mutedConvIdsRef.current.includes(conv.id)) {
+                    showPrivateNotification({
+                      enabled: notificationsEnabledRef.current,
+                      hidePreview: hidePreviewRef.current,
+                      title: 'مكالمة فائتة',
+                      body: `مكالمة فائتة من ${peer.peerName}`,
+                      tag: `missed-${fresh.id}`,
+                    });
+                  }
+                  finishCallUi(docData?.status === 'missed' ? 'مكالمة فائتة' : 'تم إلغاء المكالمة');
                 }
               }
             });
@@ -559,7 +638,7 @@ export function useDirectCall({
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [convWatchSignature, finishCallUi, identity, myPrivateKey, myPublicKeySpki]);
+  }, [convWatchSignature, finishCallUi, identity, incomingCallsEnabled, myPrivateKey, myPublicKeySpki]);
 
   const startCall = useCallback(
     async (conv: ThreadRecord, type: CallType) => {
@@ -587,7 +666,6 @@ export function useDirectCall({
 
       setCallType(type);
       setPeerName(peer.peerName);
-      setPeerAvatar(peer.peerAvatar);
       setPeerPhoneDisplay(peer.peerPhoneDisplay);
       setDurationSec(0);
       setMuted(false);
@@ -895,11 +973,13 @@ export function useDirectCall({
     const session = sessionRef.current;
     if (session && identity) {
       ignoredCallIdsRef.current.add(session.callId);
+      const isConnected = phaseRef.current === 'connected' || durationSecRef.current > 0;
       void updateCallStatus({
         convId: session.convId,
         callId: session.callId,
         status: 'ended',
         endedByHash: identity.phoneHash,
+        durationSec: isConnected ? durationSecRef.current : undefined,
       });
     }
     finishCallUi('انتهت المكالمة');
@@ -967,7 +1047,6 @@ export function useDirectCall({
     phase,
     callType,
     peerName,
-    peerAvatar,
     peerPhoneDisplay,
     safetyNumber,
     durationSec,

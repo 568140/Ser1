@@ -24,7 +24,7 @@ export const PhoneNumberInput: React.FC<PhoneNumberInputProps> = ({
         aria-label="رمز الدولة"
         value={dialCode}
         onChange={(e) => onDialCodeChange(e.target.value)}
-        className="h-11 w-[138px] shrink-0 rounded-lg border border-[#222E35] bg-[#111B21] px-2.5 text-xs text-[#E9EDEF] focus:border-[#00A884] focus:outline-none"
+        className="h-11 w-[138px] shrink-0 rounded-xl border border-white/[0.1] bg-[#0F1114] px-2.5 text-xs text-[#F2F4F7] focus:border-[#E07A2F] focus:outline-none"
       >
         {COUNTRY_CODES.map((c) => (
           <option key={c.code} value={c.dial}>
@@ -40,7 +40,7 @@ export const PhoneNumberInput: React.FC<PhoneNumberInputProps> = ({
         value={localNumber}
         onChange={(e) => onLocalNumberChange(e.target.value)}
         placeholder={placeholder}
-        className="h-11 min-w-0 flex-1 rounded-lg border border-[#222E35] bg-[#111B21] px-3.5 font-mono text-sm text-[#E9EDEF] placeholder:text-[#8696A0] focus:border-[#00A884] focus:outline-none tabular-nums"
+        className="h-11 min-w-0 flex-1 rounded-xl border border-white/[0.1] bg-[#0F1114] px-3.5 font-mono text-sm text-[#F2F4F7] placeholder:text-[#5B6370] focus:border-[#E07A2F] focus:outline-none tabular-nums"
       />
     </div>
   );

@@ -1,4 +1,6 @@
 import {
+  arrayRemove,
+  arrayUnion,
   collection,
   deleteDoc,
   deleteField,
@@ -17,13 +19,15 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
+import { dispatchPushEvent } from './pushNotificationService';
 import { hashPhoneNumber } from '../utils/phone';
 import {
   APP_LIMITS,
   type CipherMessage,
-  type MessageChunkDoc,
+  type DeviceSessionDoc,
   type MessageType,
   type PhoneAccountDoc,
+  type ProfilePrivacySettings,
   type ThreadRecord,
   type UnlockTrigger,
 } from '../types/appTypes';
@@ -59,6 +63,23 @@ export async function fetchPhoneAccountByHash(phoneHash: string): Promise<PhoneA
   }
 }
 
+export function subscribePhoneAccount(
+  phoneHash: string,
+  onData: (account: PhoneAccountDoc | null) => void,
+): Unsubscribe {
+  if (!APP_LIMITS.phoneHashRegex.test(phoneHash)) {
+    onData(null);
+    return () => {};
+  }
+  return onSnapshot(
+    doc(db, 'phones', phoneHash),
+    (snap) => onData(snap.exists() ? (snap.data() as PhoneAccountDoc) : null),
+    () => {
+      // Non-blocking fallback on presence/profile listener failure
+    },
+  );
+}
+
 export async function lookupPhoneByE164(e164Phone: string): Promise<{
   phoneHash: string;
   account: PhoneAccountDoc | null;
@@ -71,15 +92,9 @@ export async function lookupPhoneByE164(e164Phone: string): Promise<{
   return { phoneHash, account };
 }
 
-export function sanitizeAboutText(raw: string): string {
-  return raw.trim().slice(0, APP_LIMITS.maxAboutLength);
-}
-
 export async function createPhoneAccount(params: {
   phoneHash: string;
   displayName: string;
-  about?: string;
-  avatarDataUrl?: string;
   publicKeySpki: string;
   keyFingerprint: string;
   pinHash: string;
@@ -92,12 +107,10 @@ export async function createPhoneAccount(params: {
   autoLockMinutes: number;
 }): Promise<PhoneAccountDoc> {
   const cleanName = sanitizeDisplayName(params.displayName);
-  const cleanAbout = params.about ? sanitizeAboutText(params.about) : 'متاح على المراسلة المشفّرة';
   const path = `phones/${params.phoneHash}`;
-  const docData: Record<string, unknown> = {
+  const docData = {
     phoneHash: params.phoneHash,
     displayName: cleanName,
-    about: cleanAbout,
     publicKeySpki: params.publicKeySpki,
     keyFingerprint: params.keyFingerprint,
     pinHash: params.pinHash,
@@ -108,13 +121,9 @@ export async function createPhoneAccount(params: {
     wrapSalt: params.wrapSalt,
     triggerMode: params.triggerMode,
     autoLockMinutes: params.autoLockMinutes,
-    lastSeenAt: serverTimestamp(),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  if (params.avatarDataUrl && params.avatarDataUrl.length <= APP_LIMITS.maxAvatarDataUrlLength) {
-    docData.avatarDataUrl = params.avatarDataUrl;
-  }
 
   try {
     await setDoc(doc(db, 'phones', params.phoneHash), docData);
@@ -125,37 +134,131 @@ export async function createPhoneAccount(params: {
   await ensureSelfConversation({
     phoneHash: params.phoneHash,
     displayName: cleanName,
-    about: cleanAbout,
-    avatarDataUrl: params.avatarDataUrl,
     publicKeySpki: params.publicKeySpki,
     keyFingerprint: params.keyFingerprint,
   });
 
   return {
-    phoneHash: params.phoneHash,
-    displayName: cleanName,
-    about: cleanAbout,
-    avatarDataUrl: params.avatarDataUrl,
-    publicKeySpki: params.publicKeySpki,
-    keyFingerprint: params.keyFingerprint,
-    pinHash: params.pinHash,
-    pinSalt: params.pinSalt,
-    pinIterations: params.pinIterations,
-    wrappedPrivateKey: params.wrappedPrivateKey,
-    wrapIv: params.wrapIv,
-    wrapSalt: params.wrapSalt,
-    triggerMode: params.triggerMode,
-    autoLockMinutes: params.autoLockMinutes,
+    ...docData,
     createdAt: undefined,
     updatedAt: undefined,
   };
 }
 
+export async function updatePhoneProfile(
+  phoneHash: string,
+  updates: {
+    bio?: string;
+    avatarDataUrl?: string;
+    privacySettings?: ProfilePrivacySettings;
+  },
+): Promise<void> {
+  const path = `phones/${phoneHash}`;
+  const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (typeof updates.bio === 'string') payload.bio = updates.bio.trim().slice(0, APP_LIMITS.maxBioLength);
+  if (typeof updates.avatarDataUrl === 'string') {
+    if (updates.avatarDataUrl.length > APP_LIMITS.maxAvatarDataUrlLength) {
+      throw new Error('حجم الصورة الشخصية يتجاوز الحد المسموح.');
+    }
+    payload.avatarDataUrl = updates.avatarDataUrl;
+  }
+  if (updates.privacySettings) {
+    payload.privacySettings = {
+      lastSeen: updates.privacySettings.lastSeen,
+      avatar: updates.privacySettings.avatar,
+      bio: updates.privacySettings.bio,
+    };
+  }
+  try {
+    await updateDoc(doc(db, 'phones', phoneHash), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updatePhonePresence(phoneHash: string, isOnline: boolean): Promise<void> {
+  if (!APP_LIMITS.phoneHashRegex.test(phoneHash)) return;
+  try {
+    await updateDoc(doc(db, 'phones', phoneHash), {
+      isOnline,
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Best-effort presence update
+  }
+}
+
+export async function upsertDeviceSession(
+  phoneHash: string,
+  sessionId: string,
+  deviceLabel: string,
+): Promise<void> {
+  if (!APP_LIMITS.phoneHashRegex.test(phoneHash) || !APP_LIMITS.idRegex.test(sessionId)) return;
+  const ref = doc(db, 'phones', phoneHash, 'sessions', sessionId);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        deviceLabel: deviceLabel.slice(0, 100),
+        lastSeenAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: sessionId,
+        deviceLabel: deviceLabel.slice(0, 100),
+        revoked: false,
+        createdAt: serverTimestamp(),
+        lastSeenAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-blocking session tracking
+  }
+}
+
+export function subscribeDeviceSessions(
+  phoneHash: string,
+  onData: (sessions: DeviceSessionDoc[]) => void,
+): Unsubscribe {
+  if (!APP_LIMITS.phoneHashRegex.test(phoneHash)) {
+    onData([]);
+    return () => {};
+  }
+  const q = query(collection(db, 'phones', phoneHash, 'sessions'), limit(20));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => d.data() as DeviceSessionDoc);
+      items.sort((a, b) => (b.lastSeenAt?.toMillis?.() ?? 0) - (a.lastSeenAt?.toMillis?.() ?? 0));
+      onData(items);
+    },
+    () => onData([]),
+  );
+}
+
+export async function revokeDeviceSession(phoneHash: string, sessionId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'phones', phoneHash, 'sessions', sessionId), {
+      revoked: true,
+      lastSeenAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `phones/${phoneHash}/sessions/${sessionId}`);
+  }
+}
+
+export async function deleteDeviceSession(phoneHash: string, sessionId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'phones', phoneHash, 'sessions', sessionId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `phones/${phoneHash}/sessions/${sessionId}`);
+  }
+}
+
 export async function ensureSelfConversation(me: {
   phoneHash: string;
   displayName: string;
-  about?: string;
-  avatarDataUrl?: string;
   publicKeySpki: string;
   keyFingerprint: string;
 }): Promise<ThreadRecord> {
@@ -166,7 +269,7 @@ export async function ensureSelfConversation(me: {
     if (snap.exists()) return snap.data() as ThreadRecord;
 
     const cleanName = sanitizeDisplayName(me.displayName);
-    const record: Record<string, unknown> = {
+    const record = {
       id: convId,
       members: [me.phoneHash],
       isSelf: true,
@@ -183,17 +286,9 @@ export async function ensureSelfConversation(me: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (me.avatarDataUrl) {
-      record.aAvatar = me.avatarDataUrl;
-      record.bAvatar = me.avatarDataUrl;
-    }
-    if (me.about) {
-      record.aAbout = sanitizeAboutText(me.about);
-      record.bAbout = sanitizeAboutText(me.about);
-    }
     await setDoc(doc(db, 'conversations', convId), record);
     return {
-      ...(record as unknown as ThreadRecord),
+      ...record,
       lastMessageAt: undefined,
       createdAt: undefined,
       updatedAt: undefined,
@@ -207,16 +302,12 @@ export async function startOrOpenConversation(
   me: {
     phoneHash: string;
     displayName: string;
-    about?: string;
-    avatarDataUrl?: string;
     publicKeySpki: string;
     keyFingerprint: string;
   },
   peer: {
     phoneHash: string;
     displayName: string;
-    about?: string;
-    avatarDataUrl?: string;
     publicKeySpki: string;
     keyFingerprint: string;
   },
@@ -231,7 +322,7 @@ export async function startOrOpenConversation(
     if (snap.exists()) return snap.data() as ThreadRecord;
 
     const [first, second] = [me, peer].sort((x, y) => x.phoneHash.localeCompare(y.phoneHash));
-    const record: Record<string, unknown> = {
+    const record = {
       id: convId,
       members: [first.phoneHash, second.phoneHash],
       isSelf: false,
@@ -248,13 +339,9 @@ export async function startOrOpenConversation(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (first.avatarDataUrl) record.aAvatar = first.avatarDataUrl;
-    if (first.about) record.aAbout = sanitizeAboutText(first.about);
-    if (second.avatarDataUrl) record.bAvatar = second.avatarDataUrl;
-    if (second.about) record.bAbout = sanitizeAboutText(second.about);
     await setDoc(doc(db, 'conversations', convId), record);
     return {
-      ...(record as unknown as ThreadRecord),
+      ...record,
       lastMessageAt: undefined,
       createdAt: undefined,
       updatedAt: undefined,
@@ -302,11 +389,10 @@ export function subscribeMessages(
   onError?: (err: Error) => void,
 ): Unsubscribe {
   const path = `conversations/${convId}/messages`;
-  // Query newest 100 messages descending, then reverse so conversations >100 msgs never stall
   const q = query(
     collection(db, 'conversations', convId, 'messages'),
     orderBy('createdAt', 'desc'),
-    limit(100),
+    limit(150),
   );
   return onSnapshot(
     q,
@@ -336,20 +422,34 @@ export function subscribeMessages(
   );
 }
 
+export async function checkMessageExists(convId: string, msgId: string): Promise<boolean> {
+  if (!APP_LIMITS.idRegex.test(convId) || !APP_LIMITS.idRegex.test(msgId)) return false;
+  try {
+    const snap = await getDoc(doc(db, 'conversations', convId, 'messages', msgId));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
 export async function sendEncryptedMessage(params: {
+  msgId?: string;
   convId: string;
   senderHash: string;
   ciphertext: string;
   iv: string;
   msgType?: MessageType;
-  lastPreviewCipher?: string;
-  lastPreviewIv?: string;
-}): Promise<void> {
+  /** Optional metadata-only push recipients; never stored in Firestore message documents. */
+  pushRecipientIds?: string[];
+}): Promise<string> {
   if (params.ciphertext.length < 1 || params.ciphertext.length > APP_LIMITS.maxCiphertextLength) {
     throw new Error('حجم الرسالة المشفّرة يتجاوز الحد المسموح.');
   }
   const msgType: MessageType = params.msgType ?? 'text';
-  const msgId = generateDocId('m');
+  const msgId =
+    params.msgId && APP_LIMITS.idRegex.test(params.msgId) && params.msgId.length <= 128
+      ? params.msgId
+      : generateDocId('m');
   const path = `conversations/${params.convId}/messages/${msgId}`;
   try {
     const batch = writeBatch(db);
@@ -363,128 +463,25 @@ export async function sendEncryptedMessage(params: {
       createdAt: serverTimestamp(),
     });
     const convRef = doc(db, 'conversations', params.convId);
-    const convUpdate: Record<string, unknown> = {
+    batch.update(convRef, {
       lastSenderHash: params.senderHash,
       lastMessageAt: serverTimestamp(),
-      lastMsgType: msgType,
       updatedAt: serverTimestamp(),
-    };
-    if (params.lastPreviewCipher && params.lastPreviewCipher.length <= 1024 && params.lastPreviewIv) {
-      convUpdate.lastPreviewCipher = params.lastPreviewCipher;
-      convUpdate.lastPreviewIv = params.lastPreviewIv;
-    }
-    batch.update(convRef, convUpdate);
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function sendChunkedFileMessage(params: {
-  convId: string;
-  senderHash: string;
-  metaCiphertext: string;
-  metaIv: string;
-  chunks: Array<{ ciphertext: string; iv: string }>;
-  lastPreviewCipher?: string;
-  lastPreviewIv?: string;
-  onProgress?: (done: number, total: number) => void;
-}): Promise<string> {
-  if (params.metaCiphertext.length < 1 || params.metaCiphertext.length > APP_LIMITS.maxCiphertextLength) {
-    throw new Error('حجم بيانات الملف يتجاوز الحد المسموح.');
-  }
-  if (params.chunks.length < 1 || params.chunks.length > APP_LIMITS.maxFileChunks) {
-    throw new Error('عدد أجزاء الملف يتجاوز الحد المسموح.');
-  }
-  const msgId = generateDocId('m');
-  const uploadedRefs: ReturnType<typeof doc>[] = [];
-  const total = params.chunks.length;
-
-  try {
-    for (let i = 0; i < total; i += 1) {
-      const chunk = params.chunks[i];
-      if (chunk.ciphertext.length < 1 || chunk.ciphertext.length > APP_LIMITS.maxCiphertextLength) {
-        throw new Error('أحد أجزاء الملف المشفّر يتجاوز الحد المسموح.');
-      }
-      const chunkId = `k_${String(i).padStart(3, '0')}`;
-      const chunkRef = doc(db, 'conversations', params.convId, 'messages', msgId, 'chunks', chunkId);
-      await setDoc(chunkRef, {
-        id: chunkId,
-        index: i,
-        senderHash: params.senderHash,
-        ciphertext: chunk.ciphertext,
-        iv: chunk.iv,
-        createdAt: serverTimestamp(),
-      });
-      uploadedRefs.push(chunkRef);
-      params.onProgress?.(i + 1, total);
-    }
-
-    const batch = writeBatch(db);
-    const msgRef = doc(db, 'conversations', params.convId, 'messages', msgId);
-    batch.set(msgRef, {
-      id: msgId,
-      senderHash: params.senderHash,
-      ciphertext: params.metaCiphertext,
-      iv: params.metaIv,
-      msgType: 'file' as MessageType,
-      createdAt: serverTimestamp(),
     });
-    const convRef = doc(db, 'conversations', params.convId);
-    const convUpdate: Record<string, unknown> = {
-      lastSenderHash: params.senderHash,
-      lastMessageAt: serverTimestamp(),
-      lastMsgType: 'file' as MessageType,
-      updatedAt: serverTimestamp(),
-    };
-    if (params.lastPreviewCipher && params.lastPreviewCipher.length <= 1024 && params.lastPreviewIv) {
-      convUpdate.lastPreviewCipher = params.lastPreviewCipher;
-      convUpdate.lastPreviewIv = params.lastPreviewIv;
-    }
-    batch.update(convRef, convUpdate);
     await batch.commit();
+    if (params.pushRecipientIds && params.pushRecipientIds.length > 0) {
+      void dispatchPushEvent({
+        eventId: `${params.convId}_${msgId}`,
+        type: 'direct_message',
+        targetKind: 'direct',
+        targetId: params.convId,
+        recipientIds: params.pushRecipientIds,
+        createdAtMs: Date.now(),
+      });
+    }
     return msgId;
   } catch (error) {
-    // Best-effort cleanup so failed uploads leave no orphaned chunk documents
-    if (uploadedRefs.length > 0) {
-      try {
-        const cleanupBatch = writeBatch(db);
-        uploadedRefs.forEach((r) => cleanupBatch.delete(r));
-        await cleanupBatch.commit();
-      } catch {
-        // Ignore cleanup failure
-      }
-    }
-    handleFirestoreError(error, OperationType.WRITE, `conversations/${params.convId}/messages/${msgId}`);
-  }
-}
-
-export async function fetchFileChunks(convId: string, msgId: string): Promise<MessageChunkDoc[]> {
-  const path = `conversations/${convId}/messages/${msgId}/chunks`;
-  try {
-    const q = query(
-      collection(db, 'conversations', convId, 'messages', msgId, 'chunks'),
-      orderBy('index', 'asc'),
-      limit(20),
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as MessageChunkDoc).sort((a, b) => a.index - b.index);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-async function deleteMessageChunksBestEffort(convId: string, msgId: string): Promise<void> {
-  try {
-    const snap = await getDocs(
-      query(collection(db, 'conversations', convId, 'messages', msgId, 'chunks'), limit(20)),
-    );
-    if (snap.empty) return;
-    const batch = writeBatch(db);
-    snap.docs.forEach((d) => batch.delete(d.ref));
-    await batch.commit();
-  } catch {
-    // Non-blocking cleanup
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
@@ -494,9 +491,6 @@ export async function editEncryptedMessage(params: {
   ciphertext: string;
   iv: string;
 }): Promise<void> {
-  if (params.ciphertext.length < 1 || params.ciphertext.length > APP_LIMITS.maxCiphertextLength) {
-    throw new Error('حجم الرسالة المعدّلة يتجاوز الحد المسموح.');
-  }
   const path = `conversations/${params.convId}/messages/${params.msgId}`;
   try {
     await updateDoc(doc(db, 'conversations', params.convId, 'messages', params.msgId), {
@@ -506,6 +500,75 @@ export async function editEncryptedMessage(params: {
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMessageForEveryone(params: {
+  convId: string;
+  msgId: string;
+  ciphertext: string;
+  iv: string;
+}): Promise<void> {
+  const path = `conversations/${params.convId}/messages/${params.msgId}`;
+  try {
+    await updateDoc(doc(db, 'conversations', params.convId, 'messages', params.msgId), {
+      ciphertext: params.ciphertext,
+      iv: params.iv,
+      deletedForEveryone: true,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMessageForMe(
+  convId: string,
+  msgId: string,
+  myPhoneHash: string,
+): Promise<void> {
+  const path = `conversations/${convId}/messages/${msgId}`;
+  try {
+    await updateDoc(doc(db, 'conversations', convId, 'messages', msgId), {
+      deletedFor: arrayUnion(myPhoneHash),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function markAudioListened(
+  convId: string,
+  msgId: string,
+  myPhoneHash: string,
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'conversations', convId, 'messages', msgId), {
+      listenedBy: arrayUnion(myPhoneHash),
+    });
+  } catch {
+    // Non-blocking best-effort audio listened receipt
+  }
+}
+
+export async function markConversationDeliveredRemote(
+  conv: ThreadRecord,
+  myPhoneHash: string,
+): Promise<void> {
+  if (conv.isSelf) return;
+  const field =
+    conv.aPhoneHash === myPhoneHash
+      ? 'aLastDeliveredAt'
+      : conv.bPhoneHash === myPhoneHash
+        ? 'bLastDeliveredAt'
+        : null;
+  if (!field) return;
+  try {
+    await updateDoc(doc(db, 'conversations', conv.id), {
+      [field]: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Best-effort delivery receipt
   }
 }
 
@@ -531,7 +594,11 @@ export async function markConversationReadRemote(
   }
 }
 
-export async function updateTypingStatus(conv: ThreadRecord, myPhoneHash: string): Promise<void> {
+export async function setConversationTyping(
+  conv: ThreadRecord,
+  myPhoneHash: string,
+  isTyping: boolean,
+): Promise<void> {
   if (conv.isSelf) return;
   const field =
     conv.aPhoneHash === myPhoneHash
@@ -542,36 +609,71 @@ export async function updateTypingStatus(conv: ThreadRecord, myPhoneHash: string
   if (!field) return;
   try {
     await updateDoc(doc(db, 'conversations', conv.id), {
-      [field]: serverTimestamp(),
+      [field]: isTyping ? serverTimestamp() : deleteField(),
       updatedAt: serverTimestamp(),
     });
   } catch {
-    // Non-blocking typing heartbeat
+    // Non-blocking typing indicator
   }
 }
 
-export async function updatePresenceLastSeen(phoneHash: string): Promise<void> {
-  if (!APP_LIMITS.phoneHashRegex.test(phoneHash)) return;
-  try {
-    await updateDoc(doc(db, 'phones', phoneHash), {
-      lastSeenAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch {
-    // Non-blocking presence update
-  }
-}
-
-export async function deleteSingleMessage(
-  convId: string,
-  msgId: string,
-  hasChunks = false,
+export async function setConversationRecording(
+  conv: ThreadRecord,
+  myPhoneHash: string,
+  isRecording: boolean,
 ): Promise<void> {
+  if (conv.isSelf) return;
+  const field =
+    conv.aPhoneHash === myPhoneHash
+      ? 'aRecordingAt'
+      : conv.bPhoneHash === myPhoneHash
+        ? 'bRecordingAt'
+        : null;
+  if (!field) return;
+  try {
+    await updateDoc(doc(db, 'conversations', conv.id), {
+      [field]: isRecording ? serverTimestamp() : deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking recording indicator
+  }
+}
+
+export async function updatePinnedMessages(
+  convId: string,
+  pinnedMessageIds: string[],
+): Promise<void> {
+  const path = `conversations/${convId}`;
+  try {
+    await updateDoc(doc(db, 'conversations', convId), {
+      pinnedMessageIds: pinnedMessageIds.slice(0, APP_LIMITS.maxPinnedMessages),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function setConversationBlocked(
+  convId: string,
+  myPhoneHash: string,
+  block: boolean,
+): Promise<void> {
+  const path = `conversations/${convId}`;
+  try {
+    await updateDoc(doc(db, 'conversations', convId), {
+      blockedBy: block ? arrayUnion(myPhoneHash) : arrayRemove(myPhoneHash),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSingleMessage(convId: string, msgId: string): Promise<void> {
   const path = `conversations/${convId}/messages/${msgId}`;
   try {
-    if (hasChunks) {
-      await deleteMessageChunksBestEffort(convId, msgId);
-    }
     await deleteDoc(doc(db, 'conversations', convId, 'messages', msgId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -603,10 +705,6 @@ export async function clearConversationMessages(convId: string): Promise<void> {
   try {
     const snap = await getDocs(query(collection(db, 'conversations', convId, 'messages'), limit(200)));
     if (snap.empty) return;
-    const fileDocs = snap.docs.filter((d) => (d.data() as CipherMessage).msgType === 'file');
-    for (const fd of fileDocs) {
-      await deleteMessageChunksBestEffort(convId, fd.id);
-    }
     const batch = writeBatch(db);
     snap.docs.forEach((d) => batch.delete(d.ref));
     await batch.commit();
@@ -656,55 +754,18 @@ export async function updatePhoneAccountPrefs(
   }
 }
 
-export async function updateProfileEverywhere(params: {
+export async function updateDisplayNameEverywhere(params: {
   phoneHash: string;
-  displayName?: string;
-  about?: string;
-  avatarDataUrl?: string | null; // null removes avatar, undefined keeps unchanged
+  displayName: string;
   conversations: ThreadRecord[];
-}): Promise<{ displayName?: string; about?: string; avatarDataUrl?: string }> {
+}): Promise<string> {
+  const cleanName = sanitizeDisplayName(params.displayName);
   const phonePath = `phones/${params.phoneHash}`;
-  const phonePatch: Record<string, unknown> = {
-    updatedAt: serverTimestamp(),
-  };
-  const convPatchA: Record<string, unknown> = { updatedAt: serverTimestamp() };
-  const convPatchB: Record<string, unknown> = { updatedAt: serverTimestamp() };
-  const convPatchSelf: Record<string, unknown> = { updatedAt: serverTimestamp() };
-  const result: { displayName?: string; about?: string; avatarDataUrl?: string } = {};
-
-  if (params.displayName !== undefined) {
-    const cleanName = sanitizeDisplayName(params.displayName);
-    phonePatch.displayName = cleanName;
-    convPatchA.aName = cleanName;
-    convPatchB.bName = cleanName;
-    convPatchSelf.aName = cleanName;
-    convPatchSelf.bName = cleanName;
-    result.displayName = cleanName;
-  }
-  if (params.about !== undefined) {
-    const cleanAbout = sanitizeAboutText(params.about);
-    phonePatch.about = cleanAbout;
-    convPatchA.aAbout = cleanAbout;
-    convPatchB.bAbout = cleanAbout;
-    convPatchSelf.aAbout = cleanAbout;
-    convPatchSelf.bAbout = cleanAbout;
-    result.about = cleanAbout;
-  }
-  if (params.avatarDataUrl !== undefined) {
-    const cleanAvatar =
-      params.avatarDataUrl === null
-        ? ''
-        : params.avatarDataUrl.slice(0, APP_LIMITS.maxAvatarDataUrlLength);
-    phonePatch.avatarDataUrl = cleanAvatar;
-    convPatchA.aAvatar = cleanAvatar;
-    convPatchB.bAvatar = cleanAvatar;
-    convPatchSelf.aAvatar = cleanAvatar;
-    convPatchSelf.bAvatar = cleanAvatar;
-    result.avatarDataUrl = cleanAvatar;
-  }
-
   try {
-    await updateDoc(doc(db, 'phones', params.phoneHash), phonePatch);
+    await updateDoc(doc(db, 'phones', params.phoneHash), {
+      displayName: cleanName,
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, phonePath);
   }
@@ -713,25 +774,26 @@ export async function updateProfileEverywhere(params: {
     const convRef = doc(db, 'conversations', conv.id);
     try {
       if (conv.isSelf) {
-        await updateDoc(convRef, convPatchSelf);
+        await updateDoc(convRef, {
+          aName: cleanName,
+          bName: cleanName,
+          updatedAt: serverTimestamp(),
+        });
       } else if (conv.aPhoneHash === params.phoneHash) {
-        await updateDoc(convRef, convPatchA);
+        await updateDoc(convRef, {
+          aName: cleanName,
+          updatedAt: serverTimestamp(),
+        });
       } else if (conv.bPhoneHash === params.phoneHash) {
-        await updateDoc(convRef, convPatchB);
+        await updateDoc(convRef, {
+          bName: cleanName,
+          updatedAt: serverTimestamp(),
+        });
       }
     } catch {
-      // Non-blocking best-effort profile sync
+      // Non-blocking best-effort display name sync
     }
   }
 
-  return result;
-}
-
-export async function updateDisplayNameEverywhere(params: {
-  phoneHash: string;
-  displayName: string;
-  conversations: ThreadRecord[];
-}): Promise<string> {
-  const res = await updateProfileEverywhere(params);
-  return res.displayName ?? sanitizeDisplayName(params.displayName);
+  return cleanName;
 }

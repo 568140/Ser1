@@ -1,0 +1,104 @@
+# ==============================================================================
+# CalcNote VPS Stack — Tuned for Debian 12 (3 vCPU, 960 MB RAM, 1 GB Swap, 20 GB Disk)
+#
+# Usage (on VPS after creating .env from .env.example):
+#   docker compose up -d --build
+#   docker compose exec api node dist/migrateCli.js
+#
+# IMPORTANT:
+#   - Never hardcode real secrets here; all values come from .env
+#   - Generate POSTGRES_PASSWORD with: openssl rand -hex 24 (URL-safe)
+#   - Generate PUSH_SESSION_SECRET with: openssl rand -base64 48
+#   - API binds to 127.0.0.1:8080 only; place Nginx/Caddy with TLS in front.
+#   - PostgreSQL is NOT exposed to the host network (internal Docker network only).
+# ==============================================================================
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    shm_size: 128m
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-calc_vault}
+      POSTGRES_USER: ${POSTGRES_USER:-calc_vault}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=96MB
+      - -c
+      - effective_cache_size=256MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - wal_buffers=4MB
+      - -c
+      - max_connections=30
+      - -c
+      - max_wal_size=256MB
+      - -c
+      - min_wal_size=64MB
+      - -c
+      - checkpoint_completion_target=0.9
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    mem_limit: 320m
+    memswap_limit: 512m
+    cpus: "1.5"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-calc_vault} -d ${POSTGRES_DB:-calc_vault}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    init: true
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 8080
+      HOME: /tmp
+      NPM_CONFIG_CACHE: /tmp/.npm
+      DATABASE_URL: postgresql://${POSTGRES_USER:-calc_vault}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-calc_vault}
+      UPLOAD_DIR: /var/lib/calc-vault/uploads
+      PG_POOL_MAX: "8"
+      NODE_OPTIONS: "--max-old-space-size=224"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - uploads:/var/lib/calc-vault/uploads
+    mem_limit: 288m
+    memswap_limit: 448m
+    cpus: "1.5"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  pgdata:
+  uploads:

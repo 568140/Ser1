@@ -4,20 +4,93 @@
 @theme {
   --font-sans: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
-  --color-canvas: #0f1114;
-  --color-surface: #16191e;
-  --color-panel: #1c2026;
-  --color-elevated: #242932;
-  --color-accent: #e07a2f;
-  --color-accent-hover: #ee893f;
-  --color-verified: #2ea87e;
-  --color-ink: #f2f4f7;
-  --color-muted: #8e96a4;
+  --color-canvas: #0b141a;
+  --color-surface: #111b21;
+  --color-panel: #202c33;
+  --color-elevated: #2a3942;
+  --color-accent: #00a884;
+  --color-accent-hover: #06cf9c;
+  --color-verified: #00a884;
+  --color-read: #53bdeb;
+  --color-ink: #e9edef;
+  --color-muted: #8696a0;
 }
 
+/* Native WhatsApp Design Tokens (Dark default) */
 :root {
   color-scheme: dark;
   font-family: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
+
+  --wa-bg: #0b141a;
+  --wa-sidebar: #111b21;
+  --wa-header: #202c33;
+  --wa-panel: #202c33;
+  --wa-elevated: #233138;
+  --wa-input: #2a3942;
+  --wa-hover: rgba(255, 255, 255, 0.055);
+  --wa-active: #2a3942;
+  --wa-border: rgba(134, 150, 160, 0.16);
+  --wa-text: #e9edef;
+  --wa-text-sec: #8696a0;
+  --wa-text-muted: #667781;
+  --wa-accent: #00a884;
+  --wa-accent-hover: #06cf9c;
+  --wa-accent-soft: rgba(0, 168, 132, 0.16);
+  --wa-accent-text: #00a884;
+  --wa-bubble-out: #005c4b;
+  --wa-bubble-out-text: #e9edef;
+  --wa-bubble-in: #202c33;
+  --wa-bubble-in-text: #e9edef;
+  --wa-quote-bg: rgba(0, 0, 0, 0.22);
+  --wa-chip-bg: #202c33;
+  --wa-chip-active-bg: #0a332c;
+  --wa-chip-active-text: #00a884;
+  --wa-day-bg: #182229;
+  --wa-tick-read: #53bdeb;
+  --wa-danger: #f15c6d;
+  --wa-danger-soft: rgba(241, 92, 109, 0.14);
+  --wa-wallpaper-dot: rgba(255, 255, 255, 0.032);
+  --wa-wallpaper-base: #0b141a;
+  --wa-nav-bg: #111b21;
+  --wa-shadow: 0 1px 0.5px rgba(0, 0, 0, 0.28);
+}
+
+/* Native WhatsApp Light Theme (zero CSS filter hacks!) */
+html[data-theme='light'] {
+  color-scheme: light;
+
+  --wa-bg: #efeae2;
+  --wa-sidebar: #ffffff;
+  --wa-header: #f0f2f5;
+  --wa-panel: #f0f2f5;
+  --wa-elevated: #ffffff;
+  --wa-input: #ffffff;
+  --wa-hover: rgba(11, 20, 26, 0.045);
+  --wa-active: #f0f2f5;
+  --wa-border: rgba(11, 20, 26, 0.1);
+  --wa-text: #111b21;
+  --wa-text-sec: #667781;
+  --wa-text-muted: #8696a0;
+  --wa-accent: #00a884;
+  --wa-accent-hover: #008069;
+  --wa-accent-soft: #d9fdd3;
+  --wa-accent-text: #008069;
+  --wa-bubble-out: #d9fdd3;
+  --wa-bubble-out-text: #111b21;
+  --wa-bubble-in: #ffffff;
+  --wa-bubble-in-text: #111b21;
+  --wa-quote-bg: rgba(11, 20, 26, 0.055);
+  --wa-chip-bg: #f0f2f5;
+  --wa-chip-active-bg: #d9fdd3;
+  --wa-chip-active-text: #008069;
+  --wa-day-bg: #ffffff;
+  --wa-tick-read: #53bdeb;
+  --wa-danger: #ea0038;
+  --wa-danger-soft: rgba(234, 0, 56, 0.1);
+  --wa-wallpaper-dot: rgba(11, 20, 26, 0.048);
+  --wa-wallpaper-base: #efeae2;
+  --wa-nav-bg: #ffffff;
+  --wa-shadow: 0 1px 0.5px rgba(11, 20, 26, 0.13);
 }
 
 html,
@@ -26,14 +99,66 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
-  background-color: #0f1114;
+  background-color: var(--wa-bg);
+  color: var(--wa-text);
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle custom scrollbars for chat and history drawers */
+/* Authentic subtle WhatsApp-style geometric doodle wallpaper (pure inline SVG data URI) */
+.wa-wallpaper {
+  background-color: var(--wa-wallpaper-base);
+  background-image:
+    radial-gradient(circle at 18% 22%, var(--wa-wallpaper-dot) 1.5px, transparent 1.6px),
+    radial-gradient(circle at 72% 14%, var(--wa-wallpaper-dot) 1.2px, transparent 1.3px),
+    radial-gradient(circle at 42% 64%, var(--wa-wallpaper-dot) 1.4px, transparent 1.5px),
+    radial-gradient(circle at 86% 78%, var(--wa-wallpaper-dot) 1.6px, transparent 1.7px),
+    linear-gradient(135deg, transparent 47%, var(--wa-wallpaper-dot) 47%, var(--wa-wallpaper-dot) 49%, transparent 49%),
+    linear-gradient(45deg, transparent 48%, var(--wa-wallpaper-dot) 48%, var(--wa-wallpaper-dot) 49.5%, transparent 49.5%);
+  background-size: 96px 96px, 118px 118px, 104px 104px, 132px 132px, 120px 120px, 140px 140px;
+}
+
+.wa-wallpaper-tinted {
+  background-size: cover;
+  background-position: center;
+}
+
+/* Crisp WhatsApp speech-bubble corner tails (RTL-aware) */
+.wa-bubble-shadow {
+  box-shadow: var(--wa-shadow);
+}
+
+.wa-tail-out {
+  position: relative;
+}
+.wa-tail-out::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: -7px;
+  width: 0;
+  height: 0;
+  border-top: 9px solid var(--wa-bubble-out);
+  border-right: 9px solid transparent;
+}
+
+.wa-tail-in {
+  position: relative;
+}
+.wa-tail-in::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -7px;
+  width: 0;
+  height: 0;
+  border-top: 9px solid var(--wa-bubble-in);
+  border-left: 9px solid transparent;
+}
+
+/* Subtle custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -44,50 +169,37 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(134, 150, 160, 0.25);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(134, 150, 160, 0.42);
 }
 
-/* Authentic subtle WhatsApp Dark Mode doodle chat wallpaper */
-.wa-chat-wallpaper {
-  background-color: #0b141a;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 220 220' fill='none' stroke='%238696a0' stroke-opacity='0.065' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M24 30h24a6 6 0 0 1 6 6v14a6 6 0 0 1-6 6H34l-8 7v-7h-2a6 6 0 0 1-6-6V36a6 6 0 0 1 6-6z'/%3E%3Crect x='98' y='26' width='18' height='14' rx='3'/%3E%3Cpath d='M102 26v-5a5 5 0 0 1 10 0v5'/%3E%3Cpath d='M172 34c2-4 6-6 9-6a9 9 0 0 1 9 9c0 8-12 16-18 20-6-4-18-12-18-20a9 9 0 0 1 9-9c3 0 7 2 9 6z'/%3E%3Crect x='34' y='98' width='12' height='22' rx='6'/%3E%3Cpath d='M28 112a12 12 0 0 0 24 0M40 124v8M33 132h14'/%3E%3Ccircle cx='116' cy='106' r='14'/%3E%3Ccircle cx='111' cy='103' r='1' fill='%238696a0' fill-opacity='0.07'/%3E%3Ccircle cx='121' cy='103' r='1' fill='%238696a0' fill-opacity='0.07'/%3E%3Cpath d='M110 110a7 7 0 0 0 12 0'/%3E%3Cpath d='M170 100l6-6 18 18-6 6-18-18z'/%3E%3Cpath d='M180 124l8-8'/%3E%3Cpath d='M22 178l6 6 12-14'/%3E%3Cpath d='M30 178l6 6 12-14'/%3E%3Cpath d='M92 174l8-4 8 4v9c0 6-3 10-8 12-5-2-8-6-8-12v-9z'/%3E%3Cpath d='M162 172h26v18h-26z'/%3E%3Ccircle cx='175' cy='181' r='5'/%3E%3Cpath d='M169 172l2-4h8l2 4'/%3E%3Ccircle cx='70' cy='68' r='2' fill='%238696a0' fill-opacity='0.06'/%3E%3Ccircle cx='148' cy='70' r='2' fill='%238696a0' fill-opacity='0.06'/%3E%3Ccircle cx='74' cy='148' r='2' fill='%238696a0' fill-opacity='0.06'/%3E%3Ccircle cx='148' cy='146' r='2' fill='%238696a0' fill-opacity='0.06'/%3E%3C/svg%3E");
-  background-repeat: repeat;
-}
-
-.wa-bubble-shadow {
-  box-shadow: 0 1px 0.5px rgba(11, 20, 26, 0.25);
-}
-
-/* Light, instant, natural calculator key feel (no 300ms tap delay) */
+/* Instant tactile key press for CalculatorView with zero mobile tap delay */
 .calc-key {
   touch-action: manipulation;
+  transition: transform 60ms cubic-bezier(0.2, 0, 0, 1),
+    background-color 60ms ease-out,
+    color 60ms ease-out;
   -webkit-tap-highlight-color: transparent;
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
-  cursor: pointer;
-  transition: transform 55ms ease-out,
-    filter 65ms ease-out,
-    background-color 65ms ease-out;
-  will-change: transform;
 }
 
 .calc-key:active,
 .calc-key[data-pressed='true'] {
-  transform: scale(0.975);
-  filter: brightness(1.16);
   transition-duration: 0ms;
+  transform: scale(0.94);
+  filter: brightness(1.16);
 }
 
 @keyframes view-fade-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(5px);
   }
   to {
     opacity: 1;
@@ -96,36 +208,69 @@ body,
 }
 
 .animate-view-in {
-  animation: view-fade-in 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: view-fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-@keyframes wa-msg-row-flash {
-  0% {
-    background-color: rgba(0, 168, 132, 0.34);
+@keyframes wa-status-progress {
+  from {
+    transform: scaleX(0);
   }
-  35% {
-    background-color: rgba(0, 168, 132, 0.28);
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.animate-status-bar {
+  transform-origin: right center;
+  animation: wa-status-progress 5s linear forwards;
+}
+
+@keyframes wa-msg-highlight {
+  0% {
+    background-color: rgba(0, 168, 132, 0.36);
+    box-shadow: 0 0 0 2px rgba(0, 168, 132, 0.45);
+  }
+  55% {
+    background-color: rgba(0, 168, 132, 0.22);
+    box-shadow: 0 0 0 2px rgba(0, 168, 132, 0.28);
   }
   100% {
-    background-color: rgba(0, 168, 132, 0);
+    background-color: transparent;
+    box-shadow: 0 0 0 0 rgba(0, 168, 132, 0);
   }
 }
 
-.wa-row-flash {
-  animation: wa-msg-row-flash 2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+.animate-wa-highlight {
+  animation: wa-msg-highlight 1.7s cubic-bezier(0.2, 0, 0, 1) forwards;
 }
 
-.wa-row-selected {
-  background-color: rgba(0, 168, 132, 0.16);
+@keyframes wa-typing-bounce {
+  0%, 60%, 100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+.wa-typing-dot {
+  animation: wa-typing-bounce 1.2s infinite ease-in-out;
+}
+.wa-typing-dot:nth-child(2) {
+  animation-delay: 0.18s;
+}
+.wa-typing-dot:nth-child(3) {
+  animation-delay: 0.36s;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-view-in {
+  .animate-view-in,
+  .animate-status-bar,
+  .animate-wa-highlight,
+  .wa-typing-dot {
     animation: none;
-  }
-  .wa-row-flash {
-    animation: none;
-    background-color: rgba(0, 168, 132, 0.22);
   }
   .calc-key {
     transition: none;

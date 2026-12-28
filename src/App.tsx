@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { CalculatorView } from './components/CalculatorView';
 import { VaultWorkspace } from './components/VaultWorkspace';
@@ -17,24 +18,44 @@ import {
   fetchPhoneAccountByHash,
   lookupPhoneByE164,
   subscribeConversations,
+  updateDisplayNameEverywhere,
   updatePhoneAccountPrefs,
   updatePhoneAccountSecurity,
-  updatePresenceLastSeen,
-  updateProfileEverywhere,
+  updatePhonePresence,
+  updatePhoneProfile,
+  upsertDeviceSession,
 } from './services/firestoreService';
 import {
+  detectDeviceLabel,
+  getOrCreateDeviceSessionId,
   readAppUiSettings,
   readLocalPrefs,
   writeAppUiSettings,
   writeLocalPrefs,
 } from './services/localPrefs';
+import {
+  loadAccountSnapshotLocal,
+  loadConversationsLocal,
+  saveAccountSnapshotLocal,
+  saveConversationsLocal,
+} from './services/localDb';
+import { flushOutboxForAccount } from './services/outboxService';
+import { clearTempCacheForAccount, ensureAccountDirectories } from './services/mediaStore';
+import { configurePushIntegration } from './services/pushNotificationService';
+import {
+  clearPushBearerToken,
+  obtainPushBearerToken,
+  setPushSessionContext,
+} from './services/pushSessionClient';
 import { callTonePlayer } from './utils/ringtone';
+import { isCapacitorAndroid, setNativeScreenProtection } from './services/nativeAndroidBridge';
 import {
   APP_LIMITS,
   type AppUiSettings,
   type LocalCalculatorPrefs,
   type LocalIdentity,
   type PhoneAccountDoc,
+  type ProfilePrivacySettings,
   type ThreadRecord,
   type UnlockTrigger,
 } from './types/appTypes';
@@ -49,23 +70,58 @@ function VaultApp() {
   const [accountDoc, setAccountDoc] = useState<PhoneAccountDoc | null>(null);
   const [privateKey, setPrivateKey] = useState<CryptoKey | null>(null);
   const [conversations, setConversations] = useState<ThreadRecord[]>([]);
+  const [conversationsSynced, setConversationsSynced] = useState<boolean>(false);
 
   const [activating, setActivating] = useState<boolean>(false);
   const [activationError, setActivationError] = useState<string | null>(null);
   const [needsUnlockCodeForPhone, setNeedsUnlockCodeForPhone] = useState<string | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
-  const [starredRequestTick, setStarredRequestTick] = useState<number>(0);
   const [busy, setBusy] = useState<boolean>(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [isCallActive, setIsCallActive] = useState<boolean>(false);
 
   const enteredCodeRef = useRef<string>('');
   const idleTimerRef = useRef<number | null>(null);
+  const deviceSessionIdRef = useRef<string>(getOrCreateDeviceSessionId());
+  const calcBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const workspaceBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const settingsBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const isUnlockedRef = useRef<boolean>(isUnlocked);
+  const settingsOpenRef = useRef<boolean>(settingsOpen);
+  const isCallActiveRef = useRef<boolean>(isCallActive);
+  const uiSettingsRef = useRef<AppUiSettings>(uiSettings);
+  const identityRef = useRef<LocalIdentity | null>(identity);
+  const conversationsSyncedRef = useRef<boolean>(false);
+
+  isUnlockedRef.current = isUnlocked;
+  settingsOpenRef.current = settingsOpen;
+  isCallActiveRef.current = isCallActive;
+  uiSettingsRef.current = uiSettings;
+  identityRef.current = identity;
+
+  const registerCalcBackHandler = useCallback((handler: (() => boolean) | null) => {
+    calcBackHandlerRef.current = handler;
+  }, []);
+  const registerWorkspaceBackHandler = useCallback((handler: (() => boolean) | null) => {
+    workspaceBackHandlerRef.current = handler;
+  }, []);
+  const registerSettingsBackHandler = useCallback((handler: (() => boolean) | null) => {
+    settingsBackHandlerRef.current = handler;
+  }, []);
 
   useEffect(() => {
     callTonePlayer.setEnabled(uiSettings.enableSounds);
   }, [uiSettings.enableSounds]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = uiSettings.theme;
+  }, [uiSettings.theme]);
+
+  useEffect(() => {
+    document.documentElement.dir = uiSettings.language === 'en' ? 'ltr' : 'rtl';
+    document.documentElement.lang = uiSettings.language;
+  }, [uiSettings.language]);
 
   const handleUpdateUiSettings = useCallback((patch: Partial<AppUiSettings>) => {
     setUiSettings((prev) => {
@@ -82,22 +138,71 @@ function VaultApp() {
   }, []);
 
   const lockVault = useCallback(() => {
+    const activeHash = identity?.phoneHash ?? localPrefs.activePhoneHash;
+    if (activeHash) {
+      // Clears ONLY regenerable temporary cache files; permanent chats/media stay intact
+      void clearTempCacheForAccount(activeHash);
+    }
     setIsUnlocked(false);
     setSettingsOpen(false);
     setPrivateKey(null);
     setConversations([]);
+    conversationsSyncedRef.current = false;
+    setConversationsSynced(false);
     setActivationError(null);
     setSyncError(null);
     setIsCallActive(false);
     setNeedsUnlockCodeForPhone(null);
     enteredCodeRef.current = '';
+    clearPushBearerToken();
+    configurePushIntegration({ getAuthBearerToken: null });
     if (idleTimerRef.current !== null) {
       window.clearTimeout(idleTimerRef.current);
       idleTimerRef.current = null;
     }
-  }, []);
+  }, [identity?.phoneHash, localPrefs.activePhoneHash]);
 
-  // Load saved phone identity seamlessly after calculator unlock (zero Google gate!)
+  // Bind memory-only Push API ECDH session provider strictly while vault is unlocked with a verified keypair.
+  useEffect(() => {
+    if (isUnlocked && identity?.phoneHash && privateKey) {
+      setPushSessionContext({
+        accountId: identity.phoneHash,
+        deviceId: deviceSessionIdRef.current,
+        privateKey,
+      });
+      configurePushIntegration({ getAuthBearerToken: obtainPushBearerToken });
+    } else {
+      clearPushBearerToken();
+      configurePushIntegration({ getAuthBearerToken: null });
+    }
+    return () => {
+      clearPushBearerToken();
+      configurePushIntegration({ getAuthBearerToken: null });
+    };
+  }, [isUnlocked, identity?.phoneHash, privateKey]);
+
+  // 1. Immediate local-first conversation hydration right after unlock (no wait for internet or Firestore)
+  useEffect(() => {
+    if (!isUnlocked || !localPrefs.activePhoneHash) return;
+    let cancelled = false;
+    const phoneHash = localPrefs.activePhoneHash;
+    void ensureAccountDirectories(phoneHash);
+    void loadConversationsLocal(phoneHash).then((cached) => {
+      if (cancelled || cached.length === 0 || conversationsSyncedRef.current) return;
+      setConversations((prev) => (prev.length > 0 ? prev : cached));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isUnlocked, localPrefs.activePhoneHash]);
+
+  // 2. Keep encrypted account envelope snapshot fresh locally (wrappedPrivateKey stays AES-GCM encrypted)
+  useEffect(() => {
+    if (!accountDoc?.phoneHash) return;
+    void saveAccountSnapshotLocal(accountDoc);
+  }, [accountDoc]);
+
+  // 3. Load & verify saved phone identity local-first, decoupled from Firestore sync
   useEffect(() => {
     if (!isUnlocked) return;
     if (!localPrefs.activePhoneHash || !localPrefs.activePhoneNumber) {
@@ -107,89 +212,191 @@ function VaultApp() {
       return;
     }
 
+    const phoneHash = localPrefs.activePhoneHash;
+    const phoneNumber = localPrefs.activePhoneNumber;
+    const codeCandidate = enteredCodeRef.current;
+    if (!codeCandidate) return;
+
     let cancelled = false;
-    (async () => {
-      try {
-        const docData = await fetchPhoneAccountByHash(localPrefs.activePhoneHash!);
-        if (cancelled) return;
-        if (!docData) {
-          // Account was removed or not found remotely; let user re-activate cleanly
-          setIdentity(null);
-          setAccountDoc(null);
-          setPrivateKey(null);
-          return;
-        }
 
-        const codeCandidate = enteredCodeRef.current;
-        if (!codeCandidate) return;
-
-        const ok = await verifySecretCode(
-          codeCandidate,
-          docData.pinHash,
-          docData.pinSalt,
-          docData.pinIterations,
-        );
-        if (!ok) {
-          setNeedsUnlockCodeForPhone(localPrefs.activePhoneNumber!);
-          setAccountDoc(docData);
-          setIdentity(null);
-          setPrivateKey(null);
-          return;
-        }
-
-        const unwrapped = await unwrapPrivateKey(
-          docData.wrappedPrivateKey,
-          docData.wrapIv,
-          docData.wrapSalt,
-          codeCandidate,
-          docData.pinIterations,
-        );
-        if (cancelled) return;
-
+    const applyVerifiedAccount = async (docData: PhoneAccountDoc): Promise<boolean> => {
+      const ok = await verifySecretCode(
+        codeCandidate,
+        docData.pinHash,
+        docData.pinSalt,
+        docData.pinIterations,
+      );
+      if (cancelled) return false;
+      if (!ok) {
+        setNeedsUnlockCodeForPhone(phoneNumber);
         setAccountDoc(docData);
-        setIdentity({
-          phoneNumber: localPrefs.activePhoneNumber!,
-          phoneHash: docData.phoneHash,
-          displayName: docData.displayName,
-          about: docData.about,
-          avatarDataUrl: docData.avatarDataUrl,
-        });
-        setPrivateKey(unwrapped);
-        setNeedsUnlockCodeForPhone(null);
+        setIdentity(null);
+        setPrivateKey(null);
+        return false;
+      }
 
-        persistPrefs({
-          hasCustomCode: true,
-          pinHash: docData.pinHash,
-          pinSalt: docData.pinSalt,
-          pinIterations: docData.pinIterations,
-          triggerMode: docData.triggerMode,
-          autoLockMinutes: docData.autoLockMinutes,
-          activePhoneNumber: localPrefs.activePhoneNumber,
-          activePhoneHash: docData.phoneHash,
-          activeDisplayName: docData.displayName,
-        });
+      const unwrapped = await unwrapPrivateKey(
+        docData.wrappedPrivateKey,
+        docData.wrapIv,
+        docData.wrapSalt,
+        codeCandidate,
+        docData.pinIterations,
+      );
+      if (cancelled) return false;
 
-        await ensureSelfConversation({
-          phoneHash: docData.phoneHash,
-          displayName: docData.displayName,
-          about: docData.about,
-          avatarDataUrl: docData.avatarDataUrl,
-          publicKeySpki: docData.publicKeySpki,
-          keyFingerprint: docData.keyFingerprint,
-        });
+      setAccountDoc(docData);
+      setIdentity({
+        phoneNumber,
+        phoneHash: docData.phoneHash,
+        displayName: docData.displayName,
+      });
+      setPrivateKey(unwrapped);
+      setNeedsUnlockCodeForPhone(null);
+      setActivationError(null);
+
+      persistPrefs({
+        hasCustomCode: true,
+        pinHash: docData.pinHash,
+        pinSalt: docData.pinSalt,
+        pinIterations: docData.pinIterations,
+        triggerMode: docData.triggerMode,
+        autoLockMinutes: docData.autoLockMinutes,
+        activePhoneNumber: phoneNumber,
+        activePhoneHash: docData.phoneHash,
+        activeDisplayName: docData.displayName,
+      });
+      return true;
+    };
+
+    const runRemoteSync = async (localDoc: PhoneAccountDoc | null) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (!localDoc && !cancelled) {
+          setActivationError(
+            'أول تزامن لهذا الحساب يتطلب اتصالاً بالإنترنت لجلب مفاتيح التشفير المغلّفة.',
+          );
+        }
+        return;
+      }
+
+      try {
+        const remoteDoc = await fetchPhoneAccountByHash(phoneHash);
+        if (cancelled) return;
+        if (!remoteDoc) {
+          if (!localDoc) {
+            setIdentity(null);
+            setAccountDoc(null);
+            setPrivateKey(null);
+          }
+          return;
+        }
+
+        await saveAccountSnapshotLocal(remoteDoc);
+        if (cancelled) return;
+        const prevLocal = localDoc;
+        cachedSnapshot = remoteDoc;
+
+        // Re-verify & unwrap if no local snapshot existed OR remote security envelope changed
+        const envelopeChanged =
+          !prevLocal ||
+          prevLocal.pinHash !== remoteDoc.pinHash ||
+          prevLocal.wrappedPrivateKey !== remoteDoc.wrappedPrivateKey ||
+          prevLocal.wrapIv !== remoteDoc.wrapIv ||
+          prevLocal.wrapSalt !== remoteDoc.wrapSalt;
+
+        let verified = Boolean(prevLocal);
+        if (envelopeChanged) {
+          verified = await applyVerifiedAccount(remoteDoc);
+        } else {
+          setAccountDoc(remoteDoc);
+          setIdentity({
+            phoneNumber,
+            phoneHash: remoteDoc.phoneHash,
+            displayName: remoteDoc.displayName,
+          });
+        }
+
+        if (verified && !cancelled) {
+          try {
+            await ensureSelfConversation({
+              phoneHash: remoteDoc.phoneHash,
+              displayName: remoteDoc.displayName,
+              publicKeySpki: remoteDoc.publicKeySpki,
+              keyFingerprint: remoteDoc.keyFingerprint,
+            });
+          } catch {
+            // Non-blocking: never disrupt local conversations when remote self-thread sync fails
+          }
+          void flushOutboxForAccount(remoteDoc.phoneHash);
+        }
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && !localDoc) {
           setActivationError(
             err instanceof Error ? err.message : 'تعذر تحميل بيانات الرقم.',
           );
         }
       }
+    };
+
+    let cachedSnapshot: PhoneAccountDoc | null = null;
+    (async () => {
+      try {
+        // Step A: Local-first verified unlock using cached encrypted PhoneAccountDoc
+        cachedSnapshot = await loadAccountSnapshotLocal(phoneHash);
+        if (cancelled) return;
+        if (cachedSnapshot) {
+          const verified = await applyVerifiedAccount(cachedSnapshot);
+          if (!verified || cancelled) return;
+        }
+      } catch {
+        cachedSnapshot = null;
+      }
+
+      // Step B: Non-blocking Firestore sync when online (does not block local UI)
+      await runRemoteSync(cachedSnapshot);
     })();
+
+    const onOnline = () => {
+      if (!cancelled) {
+        void runRemoteSync(cachedSnapshot);
+      }
+    };
+    window.addEventListener('online', onOnline);
 
     return () => {
       cancelled = true;
+      window.removeEventListener('online', onOnline);
     };
   }, [isUnlocked, localPrefs.activePhoneHash, localPrefs.activePhoneNumber, persistPrefs]);
+
+  // Presence heartbeat & device session registration (throttled for free-tier quota)
+  useEffect(() => {
+    if (!isUnlocked || !identity?.phoneHash) return;
+    const phoneHash = identity.phoneHash;
+    const sessionId = deviceSessionIdRef.current;
+    void upsertDeviceSession(phoneHash, sessionId, detectDeviceLabel());
+    void updatePhonePresence(phoneHash, document.visibilityState === 'visible');
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void updatePhonePresence(phoneHash, true);
+      }
+    }, 90000);
+
+    const onVis = () => {
+      void updatePhonePresence(phoneHash, document.visibilityState === 'visible');
+    };
+    const onPageHide = () => {
+      void updatePhonePresence(phoneHash, false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', onPageHide);
+      void updatePhonePresence(phoneHash, false);
+    };
+  }, [isUnlocked, identity?.phoneHash]);
 
   // Live conversation subscription when unlocked and phone activated
   useEffect(() => {
@@ -199,7 +406,10 @@ function VaultApp() {
       identity.phoneHash,
       (items) => {
         setSyncError(null);
+        conversationsSyncedRef.current = true;
+        setConversationsSynced(true);
         setConversations(items);
+        void saveConversationsLocal(identity.phoneHash, items);
       },
       (err) => {
         setSyncError(
@@ -211,23 +421,6 @@ function VaultApp() {
     );
     return unsub;
   }, [isUnlocked, identity?.phoneHash, privateKey]);
-
-  // Lightweight online presence heartbeat (only while unlocked & visible, every 60s)
-  useEffect(() => {
-    if (!isUnlocked || !identity?.phoneHash) return;
-    const ping = () => {
-      if (document.visibilityState === 'visible') {
-        void updatePresenceLastSeen(identity.phoneHash);
-      }
-    };
-    ping();
-    const id = window.setInterval(ping, 60000);
-    document.addEventListener('visibilitychange', ping);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener('visibilitychange', ping);
-    };
-  }, [isUnlocked, identity?.phoneHash]);
 
   // Auto-lock inactivity timer inside unlocked messaging list (paused during live calls)
   useEffect(() => {
@@ -259,6 +452,70 @@ function VaultApp() {
     document.addEventListener('visibilitychange', handleVisibility);
     return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, [isUnlocked, isCallActive, uiSettings.lockOnHide, lockVault]);
+
+  // Android native lifecycle: FLAG_SECURE, step-by-step back button, and clean background/resume handling.
+  useEffect(() => {
+    if (!isCapacitorAndroid()) return undefined;
+    void setNativeScreenProtection(true);
+
+    let disposed = false;
+    let removeBack: (() => Promise<void>) | null = null;
+    let removeState: (() => Promise<void>) | null = null;
+
+    void CapacitorApp.addListener('backButton', () => {
+      if (!isUnlockedRef.current) {
+        const handled = calcBackHandlerRef.current?.() ?? false;
+        if (!handled) void CapacitorApp.minimizeApp();
+        return;
+      }
+      if (isCallActiveRef.current) {
+        return;
+      }
+      if (settingsOpenRef.current) {
+        const handled = settingsBackHandlerRef.current?.() ?? false;
+        if (!handled) setSettingsOpen(false);
+        return;
+      }
+      const handled = workspaceBackHandlerRef.current?.() ?? false;
+      if (!handled) {
+        void CapacitorApp.minimizeApp();
+      }
+    })
+      .then((handle) => {
+        if (disposed) void handle.remove().catch(() => {});
+        else removeBack = () => handle.remove();
+      })
+      .catch(() => {});
+
+    void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      const currentHash = identityRef.current?.phoneHash;
+      if (!isActive) {
+        if (isUnlockedRef.current && currentHash) {
+          void updatePhonePresence(currentHash, false);
+        }
+        if (isUnlockedRef.current && uiSettingsRef.current.lockOnHide && !isCallActiveRef.current) {
+          lockVault();
+        }
+        return;
+      }
+      void setNativeScreenProtection(true);
+      if (isUnlockedRef.current && currentHash) {
+        void updatePhonePresence(currentHash, true);
+        void flushOutboxForAccount(currentHash);
+      }
+    })
+      .then((handle) => {
+        if (disposed) void handle.remove().catch(() => {});
+        else removeState = () => handle.remove();
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      if (removeBack) void removeBack().catch(() => {});
+      if (removeState) void removeState().catch(() => {});
+    };
+  }, [lockVault]);
 
   // Verify secret code from the calculator -> opens messaging list immediately
   const handleAttemptUnlock = useCallback(
@@ -327,8 +584,6 @@ function VaultApp() {
             phoneNumber: params.phoneE164,
             phoneHash: existing.phoneHash,
             displayName: existing.displayName,
-            about: existing.about,
-            avatarDataUrl: existing.avatarDataUrl,
           });
           setPrivateKey(unwrapped);
           setNeedsUnlockCodeForPhone(null);
@@ -346,8 +601,6 @@ function VaultApp() {
           await ensureSelfConversation({
             phoneHash: existing.phoneHash,
             displayName: existing.displayName,
-            about: existing.about,
-            avatarDataUrl: existing.avatarDataUrl,
             publicKeySpki: existing.publicKeySpki,
             keyFingerprint: existing.keyFingerprint,
           });
@@ -379,8 +632,6 @@ function VaultApp() {
           phoneNumber: params.phoneE164,
           phoneHash,
           displayName: created.displayName,
-          about: created.about,
-          avatarDataUrl: created.avatarDataUrl,
         });
         setPrivateKey(keys.privateKey);
         setNeedsUnlockCodeForPhone(null);
@@ -489,45 +740,19 @@ function VaultApp() {
     [accountDoc, identity, localPrefs, persistPrefs],
   );
 
-  const handleUpdateProfile = useCallback(
-    async (updates: {
-      displayName?: string;
-      about?: string;
-      avatarDataUrl?: string | null;
-    }) => {
+  const handleUpdateDisplayName = useCallback(
+    async (newName: string) => {
       if (!identity) return;
       setBusy(true);
       try {
-        const res = await updateProfileEverywhere({
+        const clean = await updateDisplayNameEverywhere({
           phoneHash: identity.phoneHash,
-          displayName: updates.displayName,
-          about: updates.about,
-          avatarDataUrl: updates.avatarDataUrl,
+          displayName: newName,
           conversations,
         });
-        setIdentity((prev) =>
-          prev
-            ? {
-                ...prev,
-                displayName: res.displayName ?? prev.displayName,
-                about: res.about !== undefined ? res.about : prev.about,
-                avatarDataUrl:
-                  res.avatarDataUrl !== undefined ? res.avatarDataUrl : prev.avatarDataUrl,
-              }
-            : prev,
-        );
-        if (accountDoc) {
-          setAccountDoc({
-            ...accountDoc,
-            displayName: res.displayName ?? accountDoc.displayName,
-            about: res.about !== undefined ? res.about : accountDoc.about,
-            avatarDataUrl:
-              res.avatarDataUrl !== undefined ? res.avatarDataUrl : accountDoc.avatarDataUrl,
-          });
-        }
-        if (res.displayName) {
-          persistPrefs({ ...localPrefs, activeDisplayName: res.displayName });
-        }
+        setIdentity({ ...identity, displayName: clean });
+        if (accountDoc) setAccountDoc({ ...accountDoc, displayName: clean });
+        persistPrefs({ ...localPrefs, activeDisplayName: clean });
       } finally {
         setBusy(false);
       }
@@ -535,35 +760,63 @@ function VaultApp() {
     [accountDoc, conversations, identity, localPrefs, persistPrefs],
   );
 
-  const handleUpdateDisplayName = useCallback(
-    async (newName: string) => {
-      await handleUpdateProfile({ displayName: newName });
+  const handleUpdateProfileDetails = useCallback(
+    async (updates: {
+      bio?: string;
+      avatarDataUrl?: string;
+      privacySettings?: ProfilePrivacySettings;
+    }) => {
+      if (!identity || !accountDoc) return;
+      setBusy(true);
+      try {
+        await updatePhoneProfile(identity.phoneHash, updates);
+        setAccountDoc({
+          ...accountDoc,
+          ...(typeof updates.bio === 'string' ? { bio: updates.bio } : {}),
+          ...(typeof updates.avatarDataUrl === 'string'
+            ? { avatarDataUrl: updates.avatarDataUrl }
+            : {}),
+          ...(updates.privacySettings ? { privacySettings: updates.privacySettings } : {}),
+        });
+      } finally {
+        setBusy(false);
+      }
     },
-    [handleUpdateProfile],
+    [accountDoc, identity],
   );
 
   const handleSwitchNumber = useCallback(() => {
+    const prevHash = identity?.phoneHash ?? localPrefs.activePhoneHash;
+    if (prevHash) {
+      // Safe cleanup of ONLY temporary preview cache when switching accounts
+      void clearTempCacheForAccount(prevHash);
+    }
     setSettingsOpen(false);
     setIdentity(null);
     setAccountDoc(null);
     setPrivateKey(null);
     setConversations([]);
+    conversationsSyncedRef.current = false;
+    setConversationsSynced(false);
     setSyncError(null);
     setNeedsUnlockCodeForPhone(null);
     setActivationError(null);
+    clearPushBearerToken();
+    configurePushIntegration({ getAuthBearerToken: null });
     persistPrefs({
       ...localPrefs,
       activePhoneNumber: undefined,
       activePhoneHash: undefined,
       activeDisplayName: undefined,
     });
-  }, [localPrefs, persistPrefs]);
+  }, [identity?.phoneHash, localPrefs, persistPrefs]);
 
   if (!isUnlocked) {
     return (
       <CalculatorView
         triggerMode={localPrefs.triggerMode}
         onAttemptUnlock={handleAttemptUnlock}
+        onRegisterBackHandler={registerCalcBackHandler}
       />
     );
   }
@@ -575,6 +828,7 @@ function VaultApp() {
         accountDoc={accountDoc}
         myPrivateKey={privateKey}
         conversations={conversations}
+        conversationsSynced={conversationsSynced}
         activating={activating}
         activationError={activationError}
         syncError={syncError}
@@ -594,12 +848,22 @@ function VaultApp() {
         onCallActiveChange={setIsCallActive}
         uiSettings={uiSettings}
         contactsVersion={contactsVersion}
-        starredRequestTick={starredRequestTick}
+        onRegisterBackHandler={registerWorkspaceBackHandler}
       />
       {settingsOpen && (
         <VaultSettingsModal
           identity={identity}
           keyFingerprint={accountDoc?.keyFingerprint ?? null}
+          bio={accountDoc?.bio ?? ''}
+          avatarDataUrl={accountDoc?.avatarDataUrl ?? ''}
+          privacySettings={
+            accountDoc?.privacySettings ?? {
+              lastSeen: 'everyone',
+              avatar: 'everyone',
+              bio: 'everyone',
+            }
+          }
+          currentSessionId={deviceSessionIdRef.current}
           triggerMode={localPrefs.triggerMode}
           autoLockMinutes={localPrefs.autoLockMinutes}
           uiSettings={uiSettings}
@@ -610,10 +874,10 @@ function VaultApp() {
           onUpdatePreferences={handleUpdatePreferences}
           onUpdateUiSettings={handleUpdateUiSettings}
           onUpdateDisplayName={handleUpdateDisplayName}
-          onUpdateProfile={handleUpdateProfile}
-          onOpenStarred={() => setStarredRequestTick((t) => t + 1)}
+          onUpdateProfileDetails={handleUpdateProfileDetails}
           onLocalContactsCleared={() => setContactsVersion((v) => v + 1)}
           onSwitchNumber={handleSwitchNumber}
+          onRegisterBackHandler={registerSettingsBackHandler}
         />
       )}
     </>

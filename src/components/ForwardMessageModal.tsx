@@ -1,14 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Forward, Search, Send, X } from 'lucide-react';
-import { Avatar } from './Avatar';
+import { Check, Forward, Lock, Search, Send, X } from 'lucide-react';
 import type { PlainMessage } from '../types/appTypes';
 
 export interface ForwardTarget {
-  key: string; // convId or peer phoneHash
+  key: string;
   convId?: string;
   peerPhoneHash: string;
   displayName: string;
-  avatarDataUrl?: string;
   phoneDisplay: string | null;
   publicKeySpki: string;
   keyFingerprint: string;
@@ -63,65 +61,67 @@ export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[60] flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center sm:p-4 animate-view-in"
+      className="fixed inset-0 z-[60] flex items-end justify-center bg-black/55 backdrop-blur-sm sm:items-center sm:p-4 animate-view-in"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-2xl bg-[#111B21] sm:h-[540px] sm:max-w-[430px] sm:rounded-xl sm:border sm:border-[#222E35] sm:shadow-2xl sm:shadow-black/70"
+        className="flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-2xl bg-[var(--wa-sidebar)] sm:h-[540px] sm:max-w-[430px] sm:rounded-2xl sm:border sm:border-[var(--wa-border)] sm:shadow-2xl"
       >
-        {/* Header */}
-        <div className="flex items-center justify-between bg-[#202C33] px-4 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <Forward className="h-[18px] w-[18px] text-[#00A884]" />
-            <h2 className="text-[15px] font-medium text-[#E9EDEF]">تحويل الرسالة إلى...</h2>
+        <div className="flex items-center justify-between border-b border-[var(--wa-border)] bg-[var(--wa-header)] px-4 py-3.5">
+          <div className="flex items-center gap-2">
+            <Forward className="h-4 w-4 text-[var(--wa-accent-text)]" />
+            <h2 className="text-[15px] font-semibold text-[var(--wa-text)]">إعادة توجيه إلى...</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="إغلاق"
-            className="flex h-8 w-8 items-center justify-center rounded-full text-[#8696A0] hover:bg-white/[0.06] hover:text-[#E9EDEF]"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--wa-text-sec)] hover:bg-[var(--wa-hover)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Message preview strip */}
-        <div className="border-b border-[#222E35] bg-[#182229] px-4 py-2.5 text-xs text-[#AEBFC9]">
+        <div className="border-b border-[var(--wa-border)] bg-[var(--wa-panel)] px-4 py-2 text-xs text-[var(--wa-text-sec)]">
           <span className="block truncate">
             {message.msgType === 'image'
-              ? `صورة مشفّرة${message.caption ? `: ${message.caption}` : ''}`
-              : message.msgType === 'video'
-                ? `فيديو مشفّر${message.caption ? `: ${message.caption}` : ''}`
-                : message.msgType === 'file'
-                  ? `مستند مشفّر: ${message.media?.fileName || 'ملف'}`
-                  : message.msgType === 'audio'
-                    ? 'رسالة صوتية مشفّرة'
-                    : message.text}
+              ? `صورة${message.caption ? `: ${message.caption}` : ''}`
+              : message.msgType === 'album'
+                ? `ألبوم (${message.album?.length ?? 0} صور)${message.caption ? `: ${message.caption}` : ''}`
+                : message.msgType === 'video'
+                  ? `فيديو${message.caption ? `: ${message.caption}` : ''}`
+                  : message.msgType === 'file'
+                    ? `ملف: ${message.media?.fileName || 'مستند'}`
+                    : message.msgType === 'audio'
+                      ? 'رسالة صوتية'
+                      : message.msgType === 'contact'
+                        ? `جهة اتصال: ${message.contactCard?.displayName || ''}`
+                        : message.msgType === 'location'
+                          ? 'موقع جغرافي'
+                          : message.text}
           </span>
         </div>
 
-        {/* Search */}
-        <div className="border-b border-[#222E35] bg-[#111B21] px-3 py-2.5">
+        <div className="border-b border-[var(--wa-border)] px-3 py-2.5">
           <div className="relative">
-            <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8696A0]" />
+            <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--wa-text-sec)]" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="ابحث عن محادثة أو جهة اتصال..."
-              className="h-9 w-full rounded-lg bg-[#202C33] pr-9 pl-3 text-xs text-[#E9EDEF] placeholder:text-[#8696A0] focus:outline-none focus:ring-1 focus:ring-[#00A884]"
+              placeholder="بحث..."
+              className="h-9 w-full rounded-full bg-[var(--wa-input)] pr-9 pl-3 text-xs text-[var(--wa-text)] placeholder:text-[var(--wa-text-sec)] focus:outline-none focus:ring-1 focus:ring-[var(--wa-accent)]/60"
             />
           </div>
         </div>
 
-        {/* Targets list */}
-        <div className="flex-1 overflow-y-auto px-2 py-1">
+        <div className="flex-1 overflow-y-auto p-2">
           {filtered.length === 0 ? (
-            <div className="px-4 py-10 text-center text-xs text-[#8696A0]">
+            <div className="px-4 py-10 text-center text-xs text-[var(--wa-text-sec)]">
               لا توجد جهات مطابقة للبحث.
             </div>
           ) : (
-            <ul>
+            <ul className="space-y-0.5">
               {filtered.map((target) => {
                 const checked = selectedKeys.has(target.key);
                 return (
@@ -129,24 +129,30 @@ export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
                     <button
                       type="button"
                       onClick={() => toggleTarget(target.key)}
-                      className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-right transition-colors ${
-                        checked ? 'bg-[#2A3942]' : 'hover:bg-[#202C33]'
+                      className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-right transition-colors ${
+                        checked ? 'bg-[var(--wa-active)]' : 'hover:bg-[var(--wa-hover)]'
                       }`}
                     >
-                      <Avatar
-                        name={target.displayName}
-                        src={target.avatarDataUrl}
-                        size="lg"
-                        isSelf={target.isSelf}
-                        className="h-11 w-11"
-                      />
-                      <div className="min-w-0 flex-1 border-b border-[#222E35] pb-2.5 pt-0.5">
-                        <div className="truncate text-[15px] font-normal text-[#E9EDEF]">
+                      <div
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${
+                          target.isSelf
+                            ? 'bg-[var(--wa-accent-soft)] text-[var(--wa-accent-text)]'
+                            : 'bg-[var(--wa-input)] text-[var(--wa-text)]'
+                        }`}
+                      >
+                        {target.isSelf ? (
+                          <Lock className="h-4 w-4" />
+                        ) : (
+                          target.displayName.slice(0, 1)
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium text-[var(--wa-text)]">
                           {target.displayName}
                         </div>
                         <div
                           dir="ltr"
-                          className="mt-0.5 truncate text-right font-mono text-[11.5px] text-[#8696A0] tabular-nums"
+                          className="mt-0.5 truncate text-right font-mono text-[11px] text-[var(--wa-text-sec)] tabular-nums"
                         >
                           {target.isSelf
                             ? 'رسائلي الخاصة'
@@ -156,10 +162,10 @@ export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
                         </div>
                       </div>
                       <span
-                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 transition-colors ${
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
                           checked
-                            ? 'border-[#00A884] bg-[#00A884] text-[#111B21]'
-                            : 'border-[#8696A0]/60 bg-transparent'
+                            ? 'border-[var(--wa-accent)] bg-[var(--wa-accent)] text-white'
+                            : 'border-[var(--wa-text-sec)]/40 bg-transparent'
                         }`}
                       >
                         {checked && <Check className="h-3.5 w-3.5 stroke-[3]" />}
@@ -172,21 +178,20 @@ export const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
           )}
         </div>
 
-        {/* Footer confirm */}
-        <div className="flex items-center justify-between gap-3 bg-[#202C33] px-4 py-3">
-          <div className="min-w-0 truncate text-xs text-[#AEBFC9]">
+        <div className="flex items-center justify-between gap-3 border-t border-[var(--wa-border)] bg-[var(--wa-header)] px-4 py-3">
+          <div className="min-w-0 truncate text-xs text-[var(--wa-text-sec)]">
             {selectedTargets.length === 0
-              ? 'اختر جهة أو أكثر للتحويل'
+              ? 'اختر جهة أو أكثر'
               : `تم اختيار ${selectedTargets.length}`}
           </div>
           <button
             type="button"
             disabled={selectedTargets.length === 0 || sending}
             onClick={() => void onConfirmForward(selectedTargets)}
-            className="flex h-10 shrink-0 items-center gap-2 rounded-full bg-[#00A884] px-5 text-xs font-semibold text-[#111B21] transition-colors hover:bg-[#06CF9C] disabled:opacity-45 whitespace-nowrap"
+            className="flex h-10 shrink-0 items-center gap-2 rounded-full bg-[var(--wa-accent)] px-5 text-xs font-semibold text-white hover:bg-[var(--wa-accent-hover)] disabled:opacity-45 whitespace-nowrap"
           >
             <Send className="h-3.5 w-3.5 rotate-180" />
-            <span>{sending ? 'جارٍ التحويل...' : 'إرسال'}</span>
+            <span>{sending ? 'جارٍ الإرسال...' : 'إرسال'}</span>
           </button>
         </div>
       </div>

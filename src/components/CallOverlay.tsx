@@ -12,7 +12,6 @@ import {
 } from 'lucide-react';
 import type { CallType } from '../types/appTypes';
 import { formatMediaDuration } from '../utils/media';
-import { Avatar } from './Avatar';
 
 export type ActiveCallPhase = 'idle' | 'outgoing' | 'incoming' | 'connecting' | 'connected' | 'ended';
 
@@ -20,7 +19,6 @@ interface CallOverlayProps {
   phase: ActiveCallPhase;
   callType: CallType;
   peerName: string;
-  peerAvatar?: string;
   peerPhoneDisplay: string | null;
   safetyNumber?: string;
   durationSec: number;
@@ -45,7 +43,6 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   phase,
   callType,
   peerName,
-  peerAvatar,
   peerPhoneDisplay,
   safetyNumber,
   durationSec,
@@ -133,7 +130,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   };
 
   return (
-    <div className="wa-chat-wallpaper fixed inset-0 z-[70] flex flex-col bg-[#0B141A] text-[#E9EDEF] animate-view-in">
+    <div className="fixed inset-0 z-[70] flex flex-col bg-[#0B0D10]/98 text-[#F2F4F7] backdrop-blur-md animate-view-in">
       {/* Always-mounted audio output ensures remote voice plays cleanly */}
       <audio ref={remoteAudioRef} autoPlay playsInline />
 
@@ -151,17 +148,17 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         className={`relative z-10 flex flex-1 flex-col justify-between p-6 ${
           showRemoteVideo
             ? 'bg-gradient-to-b from-black/65 via-transparent to-black/80'
-            : 'bg-[#0B141A]/75'
+            : ''
         }`}
       >
         {/* Top E2EE indicator + optional safety number */}
         <div className="flex flex-col items-center gap-1">
-          <div className="flex items-center justify-center gap-1.5 rounded-full bg-[#182229]/90 px-3.5 py-1.5 text-xs text-[#E9EDEF]/90 shadow-sm">
-            <ShieldCheck className="h-3.5 w-3.5 text-[#00A884]" />
-            <span>مكالمة مشفّرة من طرف إلى طرف</span>
+          <div className="flex items-center justify-center gap-1.5 text-xs text-[#6FE0B8]">
+            <ShieldCheck className="h-4 w-4 text-[#2EA87E]" />
+            <span>مكالمة مباشرة بين الجهازين (مشفّرة E2EE)</span>
           </div>
           {safetyNumber && (
-            <div dir="ltr" className="mt-1 font-mono text-[10.5px] tracking-[0.14em] text-[#8696A0] tabular-nums">
+            <div dir="ltr" className="font-mono text-[10px] tracking-[0.14em] text-[#8E96A4] tabular-nums">
               {safetyNumber}
             </div>
           )}
@@ -174,27 +171,24 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               {(phase === 'incoming' || phase === 'outgoing' || phase === 'connecting') && (
                 <span
                   aria-hidden="true"
-                  className="absolute -inset-3 rounded-full border border-[#00A884]/45 animate-ping"
+                  className="absolute -inset-3 rounded-full border border-[#E07A2F]/40 animate-ping"
                 />
               )}
-              <Avatar
-                name={peerName}
-                src={peerAvatar}
-                size="2xl"
-                className="relative ring-2 ring-[#00A884]/35 rounded-full shadow-xl"
-              />
+              <div className="relative flex h-24 w-24 items-center justify-center rounded-full border border-white/[0.1] bg-[#1C2026] text-3xl font-semibold text-[#F2F4F7]">
+                {peerName.slice(0, 1)}
+              </div>
             </div>
 
-            <h2 className="mt-6 text-2xl font-medium text-[#E9EDEF]">{peerName}</h2>
+            <h2 className="mt-6 text-xl font-semibold text-[#F2F4F7]">{peerName}</h2>
             {peerPhoneDisplay && (
-              <div dir="ltr" className="mt-1 font-mono text-xs text-[#8696A0] tabular-nums">
+              <div dir="ltr" className="mt-1 font-mono text-xs text-[#8E96A4] tabular-nums">
                 {peerPhoneDisplay}
               </div>
             )}
-            <div className="mt-3 font-mono text-sm text-[#00A884] tabular-nums">{phaseLabel}</div>
+            <div className="mt-3 font-mono text-sm text-[#F3A161] tabular-nums">{phaseLabel}</div>
 
             {error && (
-              <div className="mt-4 max-w-sm rounded-xl border border-[#F15C6D]/40 bg-[#182229] px-4 py-2.5 text-xs leading-relaxed text-[#F15C6D]">
+              <div className="mt-4 max-w-sm rounded-xl border border-[#E07A2F]/40 bg-[#E07A2F]/15 px-4 py-2.5 text-xs leading-relaxed text-[#F5B789]">
                 {error}
               </div>
             )}
@@ -203,7 +197,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               <button
                 type="button"
                 onClick={onRetryIce}
-                className="mt-3 flex h-9 items-center gap-1.5 rounded-full bg-[#202C33] px-4 text-xs font-medium text-[#00A884] hover:bg-[#2A3942]"
+                className="mt-3 flex h-9 items-center gap-1.5 rounded-xl bg-[#252A32] px-4 text-xs font-medium text-[#F3A161] hover:bg-[#313844]"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>إعادة المحاولة</span>
@@ -216,11 +210,11 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         {showRemoteVideo && (
           <div className="flex flex-col items-center text-center">
             <h2 className="text-lg font-semibold text-white drop-shadow">{peerName}</h2>
-            <div className="mt-0.5 font-mono text-xs text-[#06CF9C] tabular-nums drop-shadow">
+            <div className="mt-0.5 font-mono text-xs text-[#F3A161] tabular-nums drop-shadow">
               {phaseLabel}
             </div>
             {error && (
-              <div className="mt-3 max-w-sm rounded-xl border border-[#F15C6D]/40 bg-black/75 px-3.5 py-2 text-xs text-[#F15C6D]">
+              <div className="mt-3 max-w-sm rounded-xl border border-[#E07A2F]/40 bg-black/75 px-3.5 py-2 text-xs text-[#F5B789]">
                 {error}
               </div>
             )}
@@ -228,7 +222,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               <button
                 type="button"
                 onClick={onRetryIce}
-                className="mt-2 flex h-9 items-center gap-1.5 rounded-full bg-[#202C33]/90 px-4 text-xs font-medium text-[#00A884] hover:bg-[#2A3942]"
+                className="mt-2 flex h-9 items-center gap-1.5 rounded-xl bg-[#1C2026]/90 px-4 text-xs font-medium text-[#F3A161] hover:bg-[#2A303A]"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>إعادة المحاولة</span>
@@ -243,7 +237,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             <button
               type="button"
               onClick={handleUnlockAudio}
-              className="flex h-10 items-center gap-2 rounded-full bg-[#00A884] px-5 text-xs font-semibold text-[#111B21] shadow-lg hover:bg-[#06CF9C]"
+              className="flex h-10 items-center gap-2 rounded-xl bg-[#2EA87E] px-4 text-xs font-semibold text-[#0B0D10] shadow-lg hover:bg-[#3DBE92]"
             >
               <Volume2 className="h-4 w-4" />
               <span>اضغط لتشغيل الصوت</span>
@@ -253,7 +247,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
         {/* Local video PiP */}
         {isVideo && localStream && phase !== 'incoming' && phase !== 'ended' && (
-          <div className="fixed left-4 top-20 z-20 h-36 w-24 overflow-hidden rounded-2xl border border-[#2F3E46] bg-[#111B21] shadow-xl sm:left-6 sm:h-44 sm:w-32">
+          <div className="fixed left-4 top-16 z-20 h-36 w-24 overflow-hidden rounded-2xl border border-white/[0.18] bg-[#16191E] shadow-xl sm:left-6 sm:h-44 sm:w-32">
             <video
               ref={localVideoRef}
               autoPlay
@@ -262,22 +256,22 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               className={`h-full w-full object-cover ${cameraOff ? 'opacity-0' : 'opacity-100'}`}
             />
             {cameraOff && (
-              <div className="absolute inset-0 flex items-center justify-center text-[#8696A0]">
+              <div className="absolute inset-0 flex items-center justify-center text-[#8E96A4]">
                 <VideoOff className="h-5 w-5" />
               </div>
             )}
           </div>
         )}
 
-        {/* Controls footer — WhatsApp floating dark bar */}
-        <div className="mx-auto flex w-fit items-center justify-center gap-3.5 rounded-full bg-[#202C33]/90 px-5 py-3 shadow-2xl backdrop-blur-sm mb-2">
+        {/* Controls footer */}
+        <div className="mx-auto flex w-full max-w-md items-center justify-center gap-4 pb-4">
           {phase === 'incoming' ? (
             <>
               <button
                 type="button"
                 onClick={onAccept}
                 aria-label="قبول المكالمة"
-                className="flex h-15 w-15 items-center justify-center rounded-full bg-[#00A884] text-[#111B21] shadow-lg transition-transform hover:scale-105 hover:bg-[#06CF9C]"
+                className="flex h-16 w-16 items-center justify-center rounded-full bg-[#2EA87E] text-[#0B0D10] shadow-lg transition-transform hover:scale-105 hover:bg-[#3DBE92]"
               >
                 {isVideo ? <Video className="h-6 w-6" /> : <Phone className="h-6 w-6" />}
               </button>
@@ -285,7 +279,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
                 type="button"
                 onClick={onReject}
                 aria-label="رفض المكالمة"
-                className="flex h-15 w-15 items-center justify-center rounded-full bg-[#EA4335] text-white shadow-lg transition-transform hover:scale-105 hover:bg-[#F25C50]"
+                className="flex h-16 w-16 items-center justify-center rounded-full bg-[#D9534F] text-white shadow-lg transition-transform hover:scale-105 hover:bg-[#E46662]"
               >
                 <PhoneOff className="h-6 w-6" />
               </button>
@@ -297,10 +291,10 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
                 onClick={onToggleMute}
                 aria-label={muted ? 'تشغيل الميكروفون' : 'كتم الميكروفون'}
                 title={muted ? 'تشغيل الميكروفون' : 'كتم الميكروفون'}
-                className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+                className={`flex h-13 w-13 items-center justify-center rounded-full border transition-colors ${
                   muted
-                    ? 'bg-white text-[#111B21]'
-                    : 'bg-[#2A3942] text-[#E9EDEF] hover:bg-[#364751]'
+                    ? 'border-[#E07A2F]/50 bg-[#E07A2F]/20 text-[#F3A161]'
+                    : 'border-white/[0.12] bg-[#1C2026]/90 text-[#F2F4F7] hover:bg-[#2A303A]'
                 }`}
               >
                 {muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
@@ -312,10 +306,10 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
                   onClick={onToggleCamera}
                   aria-label={cameraOff ? 'تشغيل الكاميرا' : 'إيقاف الكاميرا'}
                   title={cameraOff ? 'تشغيل الكاميرا' : 'إيقاف الكاميرا'}
-                  className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+                  className={`flex h-13 w-13 items-center justify-center rounded-full border transition-colors ${
                     cameraOff
-                      ? 'bg-white text-[#111B21]'
-                      : 'bg-[#2A3942] text-[#E9EDEF] hover:bg-[#364751]'
+                      ? 'border-[#E07A2F]/50 bg-[#E07A2F]/20 text-[#F3A161]'
+                      : 'border-white/[0.12] bg-[#1C2026]/90 text-[#F2F4F7] hover:bg-[#2A303A]'
                   }`}
                 >
                   {cameraOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
@@ -328,7 +322,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
                   onClick={onSwitchCamera}
                   aria-label="تبديل الكاميرا"
                   title="تبديل الكاميرا"
-                  className="flex h-12 w-12 items-center justify-center rounded-full bg-[#2A3942] text-[#E9EDEF] transition-colors hover:bg-[#364751]"
+                  className="flex h-13 w-13 items-center justify-center rounded-full border border-white/[0.12] bg-[#1C2026]/90 text-[#F2F4F7] transition-colors hover:bg-[#2A303A]"
                 >
                   <RefreshCw className="h-5 w-5" />
                 </button>
@@ -339,7 +333,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
                 onClick={onHangup}
                 aria-label="إنهاء المكالمة"
                 title="إنهاء المكالمة"
-                className="flex h-13 w-13 items-center justify-center rounded-full bg-[#EA4335] text-white shadow-lg transition-transform hover:scale-105 hover:bg-[#F25C50]"
+                className="flex h-14 w-14 items-center justify-center rounded-full bg-[#D9534F] text-white shadow-lg transition-transform hover:scale-105 hover:bg-[#E46662]"
               >
                 <PhoneOff className="h-6 w-6" />
               </button>

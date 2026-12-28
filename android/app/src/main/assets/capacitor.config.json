@@ -1,0 +1,9 @@
+{
+	"appId": "com.calculator.vault",
+	"appName": "الحاسبة",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https",
+		"hostname": "localhost"
+	}
+}

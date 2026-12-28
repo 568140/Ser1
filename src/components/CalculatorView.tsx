@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Delete, History, X } from 'lucide-react';
 import { evaluateBasicExpression, toggleLastNumberSign } from '../utils/mathEval';
 import { readCalcHistory, writeCalcHistory } from '../services/localPrefs';
@@ -7,6 +7,7 @@ import type { MathEntry, UnlockTrigger } from '../types/appTypes';
 interface CalculatorViewProps {
   triggerMode: UnlockTrigger;
   onAttemptUnlock: (expression: string) => Promise<boolean>;
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
 }
 
 const OPERATORS = new Set(['+', '−', '×', '÷']);
@@ -18,192 +19,402 @@ function toDisplayOp(key: string): string {
   return key;
 }
 
-interface CalcKeyProps {
-  onPress: () => void;
+interface CalcKeyButtonProps {
+  id: string;
   className: string;
   ariaLabel?: string;
+  onPress: (id: string) => void;
+  pointerDownTimesRef: React.MutableRefObject<Map<string, number>>;
   children: React.ReactNode;
 }
 
-/**
- * Triggers immediately on pointerdown (touchstart/mousedown) for natural,
- * instant mobile calculator response without waiting for finger lift or
- * double-tap zoom delays, while preserving keyboard activation via click.
- */
-const CalcKey: React.FC<CalcKeyProps> = ({ onPress, className, ariaLabel, children }) => {
-  const [pressed, setPressed] = useState(false);
+const CalcKeyButton = memo<CalcKeyButtonProps>(({
+  id,
+  className,
+  ariaLabel,
+  onPress,
+  pointerDownTimesRef,
+  children,
+}) => {
+  const clearPressed = (el: HTMLButtonElement) => {
+    if (el.dataset.pressed) {
+      delete el.dataset.pressed;
+    }
+  };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    setPressed(true);
-    onPress();
+    pointerDownTimesRef.current.set(id, performance.now());
+    e.currentTarget.dataset.pressed = 'true';
+    onPress(id);
   };
 
-  const handleRelease = () => {
-    setPressed(false);
+  const handlePointerEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    clearPressed(e.currentTarget);
   };
 
   const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
-    // Pointer taps already executed on pointerdown; only run click for keyboard activation
-    if (e.detail !== 0) return;
-    onPress();
+    const lastAt = pointerDownTimesRef.current.get(id) ?? 0;
+    const elapsed = performance.now() - lastAt;
+    // Skip synthetic click paired with a recent pointerdown to avoid double input
+    if (e.detail !== 0 ? elapsed < 700 : elapsed < 400) return;
+    onPress(id);
   };
 
   return (
     <button
       type="button"
-      data-pressed={pressed ? 'true' : undefined}
-      onPointerDown={handlePointerDown}
-      onPointerUp={handleRelease}
-      onPointerCancel={handleRelease}
-      onPointerLeave={handleRelease}
-      onClick={handleClick}
       aria-label={ariaLabel}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerEnd}
+      onPointerCancel={handlePointerEnd}
+      onPointerLeave={handlePointerEnd}
+      onClick={handleClick}
       className={className}
     >
       {children}
     </button>
   );
-};
+});
+CalcKeyButton.displayName = 'CalcKeyButton';
+
+interface CalculatorKeypadProps {
+  onKeyPress: (keyId: string) => void;
+  pointerDownTimesRef: React.MutableRefObject<Map<string, number>>;
+}
+
+const DIGIT_KEY_CLASS =
+  'calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-2xl font-medium text-[#F2F4F7] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F] tabular-nums';
+const UTIL_KEY_CLASS =
+  'calc-key flex h-16 items-center justify-center rounded-2xl bg-[#252A32] text-[#F2F4F7] hover:bg-[#2E343E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]';
+const OP_KEY_CLASS =
+  'calc-key flex h-16 items-center justify-center rounded-2xl bg-[#2B221D] font-mono text-2xl font-medium text-[#F3A161] hover:bg-[#3A2C24] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]';
+
+const CalculatorKeypad = memo<CalculatorKeypadProps>(({ onKeyPress, pointerDownTimesRef }) => (
+  <div
+    dir="ltr"
+    className="grid grid-cols-4 gap-3 p-5 pb-7 sm:gap-3 sm:p-6"
+  >
+    <CalcKeyButton
+      id="AC"
+      onPress={onKeyPress}
+      pointerDownTimesRef={pointerDownTimesRef}
+      className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#252A32] text-lg font-medium text-[#E07A2F] hover:bg-[#2E343E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
+    >
+      AC
+    </CalcKeyButton>
+    <CalcKeyButton
+      id="BACK"
+      ariaLabel="حذف"
+      onPress={onKeyPress}
+      pointerDownTimesRef={pointerDownTimesRef}
+      className={UTIL_KEY_CLASS}
+    >
+      <Delete className="h-5 w-5" />
+    </CalcKeyButton>
+    <CalcKeyButton
+      id="%"
+      onPress={onKeyPress}
+      pointerDownTimesRef={pointerDownTimesRef}
+      className={`${UTIL_KEY_CLASS} font-mono text-xl font-medium`}
+    >
+      %
+    </CalcKeyButton>
+    <CalcKeyButton
+      id="÷"
+      onPress={onKeyPress}
+      pointerDownTimesRef={pointerDownTimesRef}
+      className={OP_KEY_CLASS}
+    >
+      ÷
+    </CalcKeyButton>
+
+    {['7', '8', '9'].map((digit) => (
+      <CalcKeyButton
+        key={digit}
+        id={digit}
+        onPress={onKeyPress}
+        pointerDownTimesRef={pointerDownTimesRef}
+        className={DIGIT_KEY_CLASS}
+      >
+        {digit}
+      </CalcKeyButton>
+    ))}
+    <CalcKeyButton
+      id="×"
+      onPress={onKeyPress}
+      pointerDownTimesRef={pointerDownTimesRef}
+      className={OP_KEY_CLASS}
+    >
+      ×
+    </CalcKeyButton>
+
+    {['4', '5', '6'].map((digit) => (
+      <CalcKeyButton
+        key={digit}
+        id={digit}
+        onPress={onKeyPress}
+        pointerDownTimesRef={pointerDownTimesRef}
+        className={DIGIT_KEY_CLASS}
+      >
+        {digit}
+      </CalcKeyButton>
+    ))}
+    <CalcKeyButton
+      id="−"
+      onPress={onKeyPress}
+      pointerDownTimesRef={pointerDownTimesRef}
+      className={OP_KEY_CLASS}
+    >
+      −
+    </CalcKeyButton>
+
+    {['1', '2', '3'].map((digit) => (
+      <CalcKeyButton
+        key={digit}
+        id={digit}
+        onPress={onKeyPress}
+        pointerDownTimesRef={pointerDownTimesRef}
+        className={DIGIT_KEY_CLASS}
+      >
+        {digit}
+      </CalcKeyButton>
+    ))}
+    <CalcKeyButton
+      id="+"
+      onPress={onKeyPress}
+      pointerDownTimesRef={pointerDownTimesRef}
+      className={OP_KEY_CLASS}
+    >
+      +
+    </CalcKeyButton>
+
+    <CalcKeyButton
+      id="SIGN"
+      onPress={onKeyPress}
+      pointerDownTimesRef={pointerDownTimesRef}
+      className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-xl font-medium text-[#C5CCD6] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
+    >
+      ±
+    </CalcKeyButton>
+    <CalcKeyButton
+      id="0"
+      onPress={onKeyPress}
+      pointerDownTimesRef={pointerDownTimesRef}
+      className={DIGIT_KEY_CLASS}
+    >
+      0
+    </CalcKeyButton>
+    <CalcKeyButton
+      id="."
+      onPress={onKeyPress}
+      pointerDownTimesRef={pointerDownTimesRef}
+      className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-2xl font-medium text-[#F2F4F7] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
+    >
+      .
+    </CalcKeyButton>
+    <CalcKeyButton
+      id="="
+      ariaLabel="يساوي"
+      onPress={onKeyPress}
+      pointerDownTimesRef={pointerDownTimesRef}
+      className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#E07A2F] font-mono text-2xl font-semibold text-[#0F1114] hover:bg-[#EE893F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+    >
+      =
+    </CalcKeyButton>
+  </div>
+));
+CalculatorKeypad.displayName = 'CalculatorKeypad';
 
 export const CalculatorView: React.FC<CalculatorViewProps> = ({
   triggerMode,
   onAttemptUnlock,
+  onRegisterBackHandler,
 }) => {
   const [expression, setExpression] = useState<string>('0');
   const [prevFormula, setPrevFormula] = useState<string>('');
-  const [justEvaluated, setJustEvaluated] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState<boolean>(false);
   const [history, setHistory] = useState<MathEntry[]>(() => readCalcHistory());
+
+  // Mirror hot state in refs so rapid taps never suffer stale closures or re-render churn
+  const expressionRef = useRef<string>('0');
+  const prevFormulaRef = useRef<string>('');
+  const justEvaluatedRef = useRef<boolean>(false);
+  const errorMsgRef = useRef<string | null>(null);
+  const historyOpenRef = useRef<boolean>(false);
+  const historyRef = useRef<MathEntry[]>(history);
+  const triggerModeRef = useRef<UnlockTrigger>(triggerMode);
+  const onAttemptUnlockRef = useRef(onAttemptUnlock);
   const lastEqualsExprRef = useRef<string | null>(null);
   const lastEqualsTimeRef = useRef<number>(0);
+  const pointerDownTimesRef = useRef<Map<string, number>>(new Map());
+
+  triggerModeRef.current = triggerMode;
+  onAttemptUnlockRef.current = onAttemptUnlock;
+  historyOpenRef.current = historyOpen;
+  historyRef.current = history;
+
+  useEffect(() => {
+    if (!onRegisterBackHandler) return undefined;
+    const handler = () => {
+      if (historyOpenRef.current) {
+        setHistoryOpen(false);
+        return true;
+      }
+      return false;
+    };
+    onRegisterBackHandler(handler);
+    return () => onRegisterBackHandler(null);
+  }, [onRegisterBackHandler]);
+
+  const updateExpression = useCallback((next: string) => {
+    if (expressionRef.current === next) return;
+    expressionRef.current = next;
+    setExpression(next);
+  }, []);
+
+  const updatePrevFormula = useCallback((next: string) => {
+    if (prevFormulaRef.current === next) return;
+    prevFormulaRef.current = next;
+    setPrevFormula(next);
+  }, []);
+
+  const clearErrorIfAny = useCallback(() => {
+    if (errorMsgRef.current !== null) {
+      errorMsgRef.current = null;
+      setErrorMsg(null);
+    }
+  }, []);
 
   const persistHistory = useCallback((next: MathEntry[]) => {
+    historyRef.current = next;
     setHistory(next);
     writeCalcHistory(next);
   }, []);
 
   const handleClearAll = useCallback(() => {
-    setExpression('0');
-    setPrevFormula('');
-    setJustEvaluated(false);
-    setErrorMsg(null);
+    updateExpression('0');
+    updatePrevFormula('');
+    justEvaluatedRef.current = false;
+    clearErrorIfAny();
     lastEqualsExprRef.current = null;
-  }, []);
+  }, [clearErrorIfAny, updateExpression, updatePrevFormula]);
 
   const handleBackspace = useCallback(() => {
-    setErrorMsg(null);
+    clearErrorIfAny();
     lastEqualsExprRef.current = null;
-    if (justEvaluated) {
-      setExpression('0');
-      setJustEvaluated(false);
+    if (justEvaluatedRef.current) {
+      justEvaluatedRef.current = false;
+      updateExpression('0');
       return;
     }
-    setExpression((curr) => {
-      if (curr.length <= 1) return '0';
-      return curr.slice(0, -1);
-    });
-  }, [justEvaluated]);
+    const curr = expressionRef.current;
+    const next = curr.length <= 1 ? '0' : curr.slice(0, -1);
+    updateExpression(next);
+  }, [clearErrorIfAny, updateExpression]);
 
   const handleDigit = useCallback(
     (digit: string) => {
-      setErrorMsg(null);
+      clearErrorIfAny();
       lastEqualsExprRef.current = null;
-      if (justEvaluated) {
-        setExpression(digit);
-        setPrevFormula('');
-        setJustEvaluated(false);
+      if (justEvaluatedRef.current) {
+        justEvaluatedRef.current = false;
+        updatePrevFormula('');
+        updateExpression(digit);
         return;
       }
-      setExpression((curr) => {
-        if (curr.length >= 28) return curr;
-        if (curr === '0') return digit;
-        return curr + digit;
-      });
+      const curr = expressionRef.current;
+      if (curr.length >= 28) return;
+      updateExpression(curr === '0' ? digit : curr + digit);
     },
-    [justEvaluated],
+    [clearErrorIfAny, updateExpression, updatePrevFormula],
   );
 
   const handleDecimal = useCallback(() => {
-    setErrorMsg(null);
+    clearErrorIfAny();
     lastEqualsExprRef.current = null;
-    if (justEvaluated) {
-      setExpression('0.');
-      setPrevFormula('');
-      setJustEvaluated(false);
+    if (justEvaluatedRef.current) {
+      justEvaluatedRef.current = false;
+      updatePrevFormula('');
+      updateExpression('0.');
       return;
     }
-    setExpression((curr) => {
-      const segments = curr.split(/[+−×÷]/);
-      const activeSegment = segments[segments.length - 1] ?? '';
-      if (activeSegment.includes('.')) return curr;
-      if (activeSegment === '' || activeSegment.endsWith('%')) return curr + '0.';
-      return curr + '.';
-    });
-  }, [justEvaluated]);
+    const curr = expressionRef.current;
+    const segments = curr.split(/[+−×÷]/);
+    const activeSegment = segments[segments.length - 1] ?? '';
+    if (activeSegment.includes('.')) return;
+    if (activeSegment === '' || activeSegment.endsWith('%')) {
+      updateExpression(curr + '0.');
+    } else {
+      updateExpression(curr + '.');
+    }
+  }, [clearErrorIfAny, updateExpression, updatePrevFormula]);
 
   const handleOperator = useCallback(
     (op: string) => {
-      setErrorMsg(null);
+      clearErrorIfAny();
       lastEqualsExprRef.current = null;
-      setJustEvaluated(false);
-      setExpression((curr) => {
-        if (curr === '0' && op === '−') return '−';
-        const lastChar = curr[curr.length - 1];
-        if (OPERATORS.has(lastChar)) {
-          return curr.slice(0, -1) + op;
-        }
-        if (curr.length >= 28) return curr;
-        return curr + op;
-      });
+      justEvaluatedRef.current = false;
+      const curr = expressionRef.current;
+      if (curr === '0' && op === '−') {
+        updateExpression('−');
+        return;
+      }
+      const lastChar = curr[curr.length - 1];
+      if (OPERATORS.has(lastChar)) {
+        updateExpression(curr.slice(0, -1) + op);
+        return;
+      }
+      if (curr.length >= 28) return;
+      updateExpression(curr + op);
     },
-    [],
+    [clearErrorIfAny, updateExpression],
   );
 
   const handlePercent = useCallback(() => {
-    setErrorMsg(null);
+    clearErrorIfAny();
     lastEqualsExprRef.current = null;
-    setJustEvaluated(false);
-    setExpression((curr) => {
-      const lastChar = curr[curr.length - 1];
-      if (!lastChar || OPERATORS.has(lastChar) || lastChar === '%' || lastChar === '.') return curr;
-      return curr + '%';
-    });
-  }, []);
+    justEvaluatedRef.current = false;
+    const curr = expressionRef.current;
+    const lastChar = curr[curr.length - 1];
+    if (!lastChar || OPERATORS.has(lastChar) || lastChar === '%' || lastChar === '.') return;
+    updateExpression(curr + '%');
+  }, [clearErrorIfAny, updateExpression]);
 
   const handleToggleSign = useCallback(() => {
-    setErrorMsg(null);
+    clearErrorIfAny();
     lastEqualsExprRef.current = null;
-    setJustEvaluated(false);
-    setExpression((curr) => toggleLastNumberSign(curr));
-  }, []);
+    justEvaluatedRef.current = false;
+    updateExpression(toggleLastNumberSign(expressionRef.current));
+  }, [clearErrorIfAny, updateExpression]);
 
   const handleEquals = useCallback(async () => {
-    const rawExpr = expression;
+    const rawExpr = expressionRef.current;
     const now = Date.now();
+    const mode = triggerModeRef.current;
 
-    if (triggerMode === 'equals') {
-      const unlocked = await onAttemptUnlock(rawExpr);
+    if (mode === 'equals') {
+      const unlocked = await onAttemptUnlockRef.current(rawExpr);
       if (unlocked) {
-        setExpression('0');
-        setPrevFormula('');
-        setJustEvaluated(false);
-        setErrorMsg(null);
+        updateExpression('0');
+        updatePrevFormula('');
+        justEvaluatedRef.current = false;
+        clearErrorIfAny();
         return;
       }
-    } else if (triggerMode === 'double_equals') {
+    } else if (mode === 'double_equals') {
       const isSecondPress =
-        justEvaluated &&
+        justEvaluatedRef.current &&
         lastEqualsExprRef.current !== null &&
         now - lastEqualsTimeRef.current < 2500;
       if (isSecondPress && lastEqualsExprRef.current) {
-        const unlocked = await onAttemptUnlock(lastEqualsExprRef.current);
+        const unlocked = await onAttemptUnlockRef.current(lastEqualsExprRef.current);
         if (unlocked) {
-          setExpression('0');
-          setPrevFormula('');
-          setJustEvaluated(false);
-          setErrorMsg(null);
+          updateExpression('0');
+          updatePrevFormula('');
+          justEvaluatedRef.current = false;
+          clearErrorIfAny();
           lastEqualsExprRef.current = null;
           return;
         }
@@ -212,17 +423,18 @@ export const CalculatorView: React.FC<CalculatorViewProps> = ({
 
     const result = evaluateBasicExpression(rawExpr);
     if (!result.ok) {
+      errorMsgRef.current = result.error;
       setErrorMsg(result.error);
-      setJustEvaluated(true);
+      justEvaluatedRef.current = true;
       lastEqualsExprRef.current = rawExpr;
       lastEqualsTimeRef.current = now;
       return;
     }
 
-    setPrevFormula(`${rawExpr} =`);
-    setExpression(result.value);
-    setErrorMsg(null);
-    setJustEvaluated(true);
+    updatePrevFormula(`${rawExpr} =`);
+    updateExpression(result.value);
+    clearErrorIfAny();
+    justEvaluatedRef.current = true;
     lastEqualsExprRef.current = rawExpr;
     lastEqualsTimeRef.current = now;
 
@@ -233,10 +445,43 @@ export const CalculatorView: React.FC<CalculatorViewProps> = ({
         result: result.value,
         at: now,
       };
-      persistHistory([entry, ...history].slice(0, 30));
+      persistHistory([entry, ...historyRef.current].slice(0, 30));
     }
-  }, [expression, history, justEvaluated, onAttemptUnlock, persistHistory, triggerMode]);
+  }, [clearErrorIfAny, persistHistory, updateExpression, updatePrevFormula]);
 
+  const handleKeyPress = useCallback(
+    (keyId: string) => {
+      if (keyId.length === 1 && keyId >= '0' && keyId <= '9') {
+        handleDigit(keyId);
+      } else if (keyId === '.') {
+        handleDecimal();
+      } else if (OPERATORS.has(keyId)) {
+        handleOperator(keyId);
+      } else if (keyId === '%') {
+        handlePercent();
+      } else if (keyId === 'AC') {
+        handleClearAll();
+      } else if (keyId === 'BACK') {
+        handleBackspace();
+      } else if (keyId === 'SIGN') {
+        handleToggleSign();
+      } else if (keyId === '=') {
+        void handleEquals();
+      }
+    },
+    [
+      handleBackspace,
+      handleClearAll,
+      handleDecimal,
+      handleDigit,
+      handleEquals,
+      handleOperator,
+      handlePercent,
+      handleToggleSign,
+    ],
+  );
+
+  // Register global keyboard listener once — zero teardown/rebind overhead on digit entry
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -258,7 +503,7 @@ export const CalculatorView: React.FC<CalculatorViewProps> = ({
         handleBackspace();
       } else if (key === 'Escape') {
         e.preventDefault();
-        if (historyOpen) {
+        if (historyOpenRef.current) {
           setHistoryOpen(false);
         } else {
           handleClearAll();
@@ -278,7 +523,6 @@ export const CalculatorView: React.FC<CalculatorViewProps> = ({
     handleEquals,
     handleOperator,
     handlePercent,
-    historyOpen,
   ]);
 
   const readoutText = errorMsg ?? expression;
@@ -301,7 +545,7 @@ export const CalculatorView: React.FC<CalculatorViewProps> = ({
             type="button"
             onClick={() => setHistoryOpen((prev) => !prev)}
             aria-label="سجل العمليات"
-            className="flex h-10 w-10 touch-manipulation items-center justify-center rounded-xl text-[#8E96A4] transition-colors hover:bg-white/[0.06] hover:text-[#F2F4F7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
+            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#8E96A4] transition-colors hover:bg-white/[0.06] hover:text-[#F2F4F7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
           >
             {historyOpen ? <X className="h-[18px] w-[18px]" /> : <History className="h-[18px] w-[18px]" />}
           </button>
@@ -328,111 +572,11 @@ export const CalculatorView: React.FC<CalculatorViewProps> = ({
         {/* Hairline divider */}
         <div className="mx-5 h-px bg-white/[0.07] sm:mx-6" />
 
-        {/* Keypad */}
-        <div
-          dir="ltr"
-          className="grid grid-cols-4 gap-3 p-5 pb-7 select-none touch-manipulation sm:gap-3 sm:p-6"
-        >
-          <CalcKey
-            onPress={handleClearAll}
-            className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#252A32] text-lg font-medium text-[#E07A2F] hover:bg-[#2E343E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
-          >
-            AC
-          </CalcKey>
-          <CalcKey
-            onPress={handleBackspace}
-            ariaLabel="حذف"
-            className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#252A32] text-[#F2F4F7] hover:bg-[#2E343E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
-          >
-            <Delete className="h-5 w-5" />
-          </CalcKey>
-          <CalcKey
-            onPress={handlePercent}
-            className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#252A32] font-mono text-xl font-medium text-[#F2F4F7] hover:bg-[#2E343E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
-          >
-            %
-          </CalcKey>
-          <CalcKey
-            onPress={() => handleOperator('÷')}
-            className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#2B221D] font-mono text-2xl font-medium text-[#F3A161] hover:bg-[#3A2C24] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
-          >
-            ÷
-          </CalcKey>
-
-          {['7', '8', '9'].map((digit) => (
-            <CalcKey
-              key={digit}
-              onPress={() => handleDigit(digit)}
-              className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-2xl font-medium text-[#F2F4F7] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F] tabular-nums"
-            >
-              {digit}
-            </CalcKey>
-          ))}
-          <CalcKey
-            onPress={() => handleOperator('×')}
-            className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#2B221D] font-mono text-2xl font-medium text-[#F3A161] hover:bg-[#3A2C24] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
-          >
-            ×
-          </CalcKey>
-
-          {['4', '5', '6'].map((digit) => (
-            <CalcKey
-              key={digit}
-              onPress={() => handleDigit(digit)}
-              className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-2xl font-medium text-[#F2F4F7] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F] tabular-nums"
-            >
-              {digit}
-            </CalcKey>
-          ))}
-          <CalcKey
-            onPress={() => handleOperator('−')}
-            className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#2B221D] font-mono text-2xl font-medium text-[#F3A161] hover:bg-[#3A2C24] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
-          >
-            −
-          </CalcKey>
-
-          {['1', '2', '3'].map((digit) => (
-            <CalcKey
-              key={digit}
-              onPress={() => handleDigit(digit)}
-              className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-2xl font-medium text-[#F2F4F7] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F] tabular-nums"
-            >
-              {digit}
-            </CalcKey>
-          ))}
-          <CalcKey
-            onPress={() => handleOperator('+')}
-            className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#2B221D] font-mono text-2xl font-medium text-[#F3A161] hover:bg-[#3A2C24] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
-          >
-            +
-          </CalcKey>
-
-          <CalcKey
-            onPress={handleToggleSign}
-            className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-xl font-medium text-[#C5CCD6] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
-          >
-            ±
-          </CalcKey>
-          <CalcKey
-            onPress={() => handleDigit('0')}
-            className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-2xl font-medium text-[#F2F4F7] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F] tabular-nums"
-          >
-            0
-          </CalcKey>
-          <CalcKey
-            onPress={handleDecimal}
-            className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#1E2228] font-mono text-2xl font-medium text-[#F2F4F7] hover:bg-[#262B33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E07A2F]"
-          >
-            .
-          </CalcKey>
-          <CalcKey
-            onPress={() => void handleEquals()}
-            ariaLabel="يساوي"
-            className="calc-key flex h-16 items-center justify-center rounded-2xl bg-[#E07A2F] font-mono text-2xl font-semibold text-[#0F1114] hover:bg-[#EE893F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-          >
-            =
-          </CalcKey>
-        </div>
+        {/* Memoized Keypad — zero re-renders on digit entry */}
+        <CalculatorKeypad
+          onKeyPress={handleKeyPress}
+          pointerDownTimesRef={pointerDownTimesRef}
+        />
 
         {/* History Overlay Panel (strictly real math entries) */}
         {historyOpen && (
@@ -462,9 +606,11 @@ export const CalculatorView: React.FC<CalculatorViewProps> = ({
                         type="button"
                         dir="ltr"
                         onClick={() => {
-                          setExpression(item.result);
-                          setPrevFormula(`${item.expression} =`);
-                          setJustEvaluated(true);
+                          clearErrorIfAny();
+                          updateExpression(item.result);
+                          updatePrevFormula(`${item.expression} =`);
+                          justEvaluatedRef.current = true;
+                          lastEqualsExprRef.current = null;
                           setHistoryOpen(false);
                         }}
                         className="flex w-full flex-col items-end rounded-xl px-3 py-2.5 text-right transition-colors hover:bg-white/[0.05]"

@@ -4,6 +4,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -108,12 +109,16 @@ export async function updateCallStatus(params: {
   callId: string;
   status: CallStatus;
   endedByHash?: string;
+  durationSec?: number;
 }): Promise<void> {
   const payload: Record<string, unknown> = {
     status: params.status,
     updatedAt: serverTimestamp(),
   };
   if (params.endedByHash) payload.endedByHash = params.endedByHash;
+  if (typeof params.durationSec === 'number' && params.durationSec >= 0) {
+    payload.durationSec = Math.min(86400, Math.floor(params.durationSec));
+  }
   try {
     await updateDoc(doc(db, 'conversations', params.convId, 'calls', params.callId), payload);
   } catch {
@@ -231,7 +236,6 @@ export function subscribeIncomingCallsForConv(
         .map((d) => d.data() as CallSignalDoc)
         .filter((call) => {
           if (call.calleeHash !== myPhoneHash) return false;
-          // Generous abs tolerance avoids dropping calls when device clock differs slightly from server
           const createdMs = call.createdAt?.toMillis?.();
           if (!createdMs) return true;
           return Math.abs(nowMs - createdMs) < 10 * 60 * 1000;
@@ -239,8 +243,27 @@ export function subscribeIncomingCallsForConv(
       onIncoming(incoming);
     },
     (error) => {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code === 'permission-denied') {
+        console.warn('Incoming call listener skipped for unavailable conversation:', convId);
+        return;
+      }
       console.error('Incoming call listener error:', error);
       onError?.(error instanceof Error ? error : new Error(String(error)));
     },
   );
+}
+
+export async function fetchCallHistoryForConv(convId: string): Promise<CallSignalDoc[]> {
+  try {
+    const q = query(
+      collection(db, 'conversations', convId, 'calls'),
+      orderBy('createdAt', 'desc'),
+      limit(20),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as CallSignalDoc);
+  } catch {
+    return [];
+  }
 }
