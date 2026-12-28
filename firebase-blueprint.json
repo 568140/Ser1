@@ -1,0 +1,356 @@
+{
+  "entities": {
+    "PhoneAccount": {
+      "title": "PhoneAccount",
+      "description": "Phone-number-indexed account keyed solely by SHA-256 hash of normalized E.164 number. Contains zero raw phone number or email PII.",
+      "type": "object",
+      "properties": {
+        "phoneHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "about": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "avatarDataUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 45000,
+          "description": "Compressed square WebP/JPEG data URL for user profile picture."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "publicKeySpki": {
+          "type": "string",
+          "minLength": 40,
+          "maxLength": 1024
+        },
+        "keyFingerprint": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "pinHash": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 128
+        },
+        "pinSalt": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 64
+        },
+        "pinIterations": {
+          "type": "integer",
+          "description": "PBKDF2 iteration count between 100000 and 500000."
+        },
+        "wrappedPrivateKey": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 4096
+        },
+        "wrapIv": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 64
+        },
+        "wrapSalt": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 64
+        },
+        "triggerMode": {
+          "type": "string",
+          "enum": ["equals", "double_equals"]
+        },
+        "autoLockMinutes": {
+          "type": "integer",
+          "description": "Auto-lock inactivity timeout in minutes (0 disables)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "phoneHash",
+        "displayName",
+        "publicKeySpki",
+        "keyFingerprint",
+        "pinHash",
+        "pinSalt",
+        "pinIterations",
+        "wrappedPrivateKey",
+        "wrapIv",
+        "wrapSalt",
+        "triggerMode",
+        "autoLockMinutes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Encrypted 1:1 or self-notes conversation metadata keyed by SHA-256 phone hashes. Only encrypted previews and public profile snapshots are stored.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 160
+        },
+        "members": {
+          "type": "array",
+          "description": "Strictly 1 SHA-256 phoneHash (self-notes) or 2 phoneHashes (1:1 conversation)."
+        },
+        "isSelf": {
+          "type": "boolean"
+        },
+        "aPhoneHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "aName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "aAvatar": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 45000
+        },
+        "aAbout": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "aPublicKey": {
+          "type": "string",
+          "minLength": 40,
+          "maxLength": 1024
+        },
+        "aFingerprint": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "bPhoneHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "bName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "bAvatar": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 45000
+        },
+        "bAbout": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "bPublicKey": {
+          "type": "string",
+          "minLength": 40,
+          "maxLength": 1024
+        },
+        "bFingerprint": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "lastSenderHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastPreviewCipher": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1024
+        },
+        "lastPreviewIv": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "lastMsgType": {
+          "type": "string",
+          "enum": ["text", "image", "audio", "video"]
+        },
+        "aLastReadAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "bLastReadAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "aTypingAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "bTypingAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "members",
+        "isSelf",
+        "aPhoneHash",
+        "aName",
+        "aPublicKey",
+        "aFingerprint",
+        "bPhoneHash",
+        "bName",
+        "bPublicKey",
+        "bFingerprint",
+        "lastSenderHash",
+        "lastMessageAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EncryptedMessage": {
+      "title": "EncryptedMessage",
+      "description": "End-to-end encrypted AES-GCM-256 message payload; server never sees plaintext. Supports text, image, audio, video, encrypted reactions, and sender text edits.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "senderHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "ciphertext": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 750000
+        },
+        "iv": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 64
+        },
+        "msgType": {
+          "type": "string",
+          "enum": ["text", "image", "audio", "video"]
+        },
+        "reactions": {
+          "type": "object",
+          "description": "Optional per-member map of phoneHash to compact E2EE reaction string (iv:ciphertext), max 2 entries."
+        },
+        "editedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "senderHash", "ciphertext", "iv", "msgType", "createdAt"]
+    },
+    "CallSignal": {
+      "title": "CallSignal",
+      "description": "E2EE WebRTC direct call signaling document; SDP offer/answer encrypted with conversation AES-GCM-256 key.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "convId": { "type": "string", "maxLength": 160 },
+        "callerHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "calleeHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "callType": { "type": "string", "enum": ["audio", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "accepted", "rejected", "ended", "missed"] },
+        "offerCiphertext": { "type": "string", "maxLength": 64000 },
+        "offerIv": { "type": "string", "maxLength": 64 },
+        "answerCiphertext": { "type": "string", "maxLength": 64000 },
+        "answerIv": { "type": "string", "maxLength": 64 },
+        "endedByHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "convId", "callerHash", "calleeHash", "callType", "status", "offerCiphertext", "offerIv", "createdAt", "updatedAt"]
+    },
+    "IceCandidate": {
+      "title": "IceCandidate",
+      "description": "E2EE WebRTC ICE candidate encrypted with conversation AES-GCM-256 key.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "senderHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "role": { "type": "string", "enum": ["caller", "callee"] },
+        "ciphertext": { "type": "string", "maxLength": 8000 },
+        "iv": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderHash", "role", "ciphertext", "iv", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/phones/{phoneHash}": {
+      "schema": { "$ref": "#/entities/PhoneAccount" },
+      "description": "Exact-lookup SHA-256 phone account with public key, profile avatar/about, presence, and secret-code-wrapped private key. Listing disabled."
+    },
+    "/conversations/{convId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Conversation metadata linking 1 or 2 phone hashes, public keys, profile snapshots, encrypted last preview, typing, and read-receipt timestamps."
+    },
+    "/conversations/{convId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/EncryptedMessage" },
+      "description": "Subcollection of end-to-end encrypted text, image, audio, and video payloads."
+    },
+    "/conversations/{convId}/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSignal" },
+      "description": "Subcollection of E2EE WebRTC call signaling sessions."
+    },
+    "/conversations/{convId}/calls/{callId}/candidates/{candId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "Subcollection of E2EE WebRTC ICE candidates."
+    }
+  }
+}
